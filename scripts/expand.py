@@ -1,5 +1,5 @@
 #!/usr/bin/env -S uv run --quiet python
-"""Index-time expansion, written by local models under Ollama.
+"""Index-time expansion, written by a local model under KoboldCpp or Ollama.
 
 Chunks: for each chunk, questions that a non-expert might ask and the passage
 answers, in everyday words, and a sentence or two on what the passage is about
@@ -17,9 +17,19 @@ experiments.py; no variant uses image descriptions yet), never into a chunk's
 text, so it is never shown, quoted or cited, and the verifier never sees it.
 
 Settings, from the environment or .env (the environment wins):
-  REFDESK_EXPAND_URL           Ollama's address (default http://localhost:11434)
-  REFDESK_EXPAND_MODEL         the model for chunks (default qwen3.6:35b)
-  REFDESK_EXPAND_VISION_MODEL  the model for images (default: the chunks' model)
+  REFDESK_EXPAND_API           openai (KoboldCpp, or any server with an OpenAI-compatible
+                               /v1/chat/completions) or ollama; default openai
+  REFDESK_EXPAND_URL           the server (default http://localhost:5001 for openai,
+                               http://localhost:11434 for ollama)
+  REFDESK_EXPAND_MODEL         openai: the name to record, if the server's own name for its
+                               model is not specific enough; ollama: the model (default
+                               qwen3.6:35b)
+  REFDESK_EXPAND_VISION_MODEL  ollama only: the model for images (default: the chunks' model)
+
+KoboldCpp serves one model, chosen when it starts, with its context size, its
+vision projector (--mmproj) and, for Qwen3.6, thinking turned off through the
+chat template (--jinja --chat-template-kwargs '{"enable_thinking": false}').
+A reply that still thinks stops the run.
 
 Each page's chunks go to one worker, in order, after the same system prompt and
 page, so the server can reuse what it has just read. Anything already done from
@@ -53,21 +63,29 @@ UNITS = Path("corpus/units.jsonl")
 RAW = Path("corpus/raw")
 EXPANSIONS = Path("corpus/expansions.jsonl")
 IMAGE_DESCRIPTIONS = Path("corpus/image-descriptions.jsonl")
-DEFAULT_URL = "http://localhost:11434"
-DEFAULT_MODEL = "qwen3.6:35b"
+APIS = ("openai", "ollama")
+DEFAULT_URLS = {"openai": "http://localhost:5001", "ollama": "http://localhost:11434"}
+DEFAULT_MODEL = "qwen3.6:35b"  # ollama only
 PROMPT_VERSION = "e1"
 IMAGE_PROMPT_VERSION = "i1"
 QUESTIONS = 5
 MAX_QUESTION_WORDS = 40
 MAX_CONTEXT_WORDS = 80
 MAX_DESCRIPTION_WORDS = 200
-IMAGE_TYPES = {".png", ".jpg", ".jpeg", ".gif", ".webp"}  # what a vision model reads; SVG would need rasterising
+NO_IMAGE = "NO IMAGE"  # the reply asked for when the model sees no image: a server that drops images
+                       # would otherwise get a description made up from the text around it
+IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
+               ".webp": "image/webp"}  # what a vision model reads; SVG would need rasterising
 ATTEMPTS = 3
+MAX_REPLY_TOKENS = 1024
 # The sampling the Qwen3.6-35B-A3B model card recommends for non-thinking use, with a seed.
 # A little randomness helps five questions differ from each other; the file, not a rerun,
 # is the record of what was generated.
-OPTIONS = {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "presence_penalty": 1.5,
-           "num_ctx": 16384}  # the longest page is about 6,700 words: well inside, with the passage
+SAMPLING = {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0, "presence_penalty": 1.5}
+NUM_CTX = 16384  # the longest page is about 6,700 words: well inside, with the passage. KoboldCpp
+                 # takes it at start-up (--contextsize); Ollama takes it with each request.
+FENCED = re.compile(r"\s*```(?:json)?\s*(.*?)\s*```\s*", re.S)
+THINKING = re.compile(r"\s*<think>(.*?)</think>\s*", re.S)
 
 SCHEMA = {
     "type": "object",
@@ -101,9 +119,11 @@ def user_prompt(unit, chunk_):
 
 
 def parse(content):
-    """(questions, context) from the model's reply, or ValueError saying what is wrong with it."""
+    """(questions, context) from the model's reply, or ValueError saying what is wrong with it.
+    A reply wrapped in a code fence is read inside it."""
+    fenced = FENCED.fullmatch(content)
     try:
-        reply = json.loads(content)
+        reply = json.loads(fenced.group(1) if fenced else content)
     except json.JSONDecodeError as e:
         raise ValueError(f"not JSON: {e}") from None
     if not isinstance(reply, dict):
@@ -168,7 +188,7 @@ def image_prompt(unit, src, heading_path):
             f"The text around it:\n\n{around}\n\n---\n\n"
             "Describe what the image shows in one paragraph of plain text: what kind of image it is (a chart, "
             "diagram, table, screenshot or photo), what it shows, and any labels, axes, steps or numbers in it. "
-            "Describe only what is in the image.")
+            f"Describe only what is in the image. If you cannot see an image, reply exactly: {NO_IMAGE}")
 
 
 def parse_description(content):
@@ -176,6 +196,8 @@ def parse_description(content):
     description = " ".join(content.split())
     if not description:
         raise ValueError("no description")
+    if description.strip(" .").upper() == NO_IMAGE:
+        raise ValueError("the model saw no image: the server may not pass images on")
     if len(description.split()) > MAX_DESCRIPTION_WORDS:
         raise ValueError(f"description is over {MAX_DESCRIPTION_WORDS} words")
     return description
@@ -199,53 +221,129 @@ def current_image(record, image_sha256, model):
             and record["model"] == model and record["prompt_version"] == IMAGE_PROMPT_VERSION)
 
 
+def split_thinking(content):
+    """(the reply, any thinking it opens with in <think> tags). An empty block, which some
+    templates leave when thinking is off, counts as no thinking."""
+    match = THINKING.match(content)
+    return (content[match.end():], match.group(1).strip()) if match else (content, "")
+
+
 def settings():
     from dotenv import load_dotenv
     load_dotenv()  # .env fills in only what the environment does not set
-    model = os.environ.get("REFDESK_EXPAND_MODEL", DEFAULT_MODEL)
-    return (os.environ.get("REFDESK_EXPAND_URL", DEFAULT_URL).rstrip("/"), model,
-            os.environ.get("REFDESK_EXPAND_VISION_MODEL", model))
+    api = os.environ.get("REFDESK_EXPAND_API", "openai")
+    if api not in APIS:
+        sys.exit(f"REFDESK_EXPAND_API must be one of {', '.join(APIS)}, not {api!r}")
+    model = os.environ.get("REFDESK_EXPAND_MODEL") or (DEFAULT_MODEL if api == "ollama" else None)
+    return (api, os.environ.get("REFDESK_EXPAND_URL", DEFAULT_URLS[api]).rstrip("/"), model,
+            os.environ.get("REFDESK_EXPAND_VISION_MODEL") or model)
 
 
-def model_digest(client, url, model):
-    """The digest of the model as the server has it, or exit saying how to get it."""
-    import httpx
-    try:
-        tags = client.get(f"{url}/api/tags", timeout=10).json()["models"]
-    except httpx.HTTPError as e:
-        sys.exit(f"Cannot reach Ollama at {url} ({e}). Start it there, or set REFDESK_EXPAND_URL. "
-                 f"For another machine, start Ollama on it with OLLAMA_HOST=0.0.0.0.")
-    for m in tags:
-        if model in (m.get("name"), m.get("model")):
-            return m["digest"]
-    sys.exit(f"{model} is not on the server at {url}: run `ollama pull {model}` there.")
+def unreachable(url, e):
+    sys.exit(f"Cannot reach the model server at {url} ({e}). Start it there, or set REFDESK_EXPAND_URL.")
 
 
-def chat(client, url, model, system, user, read, images=None, schema=None):
+class Ollama:
+    """Ollama's own API: the context size, the JSON schema and thinking go with each request."""
+    api = "ollama"
+    no_thinking = "pick a model that can answer without thinking"
+
+    def __init__(self, client, url, model):
+        self.client, self.url, self.model, self.digest = client, url, model, None
+        self.options = {**SAMPLING, "num_ctx": NUM_CTX}
+
+    def identify(self):
+        import httpx
+        try:
+            tags = self.client.get(f"{self.url}/api/tags", timeout=10).json()["models"]
+        except httpx.HTTPError as e:
+            unreachable(self.url, e)
+        for m in tags:
+            if self.model in (m.get("name"), m.get("model")):
+                self.digest = m["digest"]
+                return
+        sys.exit(f"{self.model} is not on the server at {self.url}: run `ollama pull {self.model}` there.")
+
+    def send(self, system, user, seed, images=None, schema=None):
+        """(the reply, any thinking), or an httpx error."""
+        message = {"role": "user", "content": user}
+        if images:
+            message["images"] = [data for _, data in images]
+        body = {"model": self.model, "stream": False, "think": False, "keep_alive": "30m",
+                "options": {**self.options, "seed": seed, "num_predict": MAX_REPLY_TOKENS},
+                "messages": [{"role": "system", "content": system}, message]}
+        if schema:
+            body["format"] = schema
+        response = self.client.post(f"{self.url}/api/chat", json=body, timeout=600)
+        response.raise_for_status()
+        reply = response.json()["message"]
+        return reply["content"], (reply.get("thinking") or "").strip()
+
+
+class OpenAICompatible:
+    """KoboldCpp, or another server with an OpenAI-compatible /v1/chat/completions. The model,
+    its context size and thinking are set when the server starts; replies are checked, not
+    constrained to the schema."""
+    api = "openai"
+    no_thinking = ("start KoboldCpp with --jinja --chat-template-kwargs '{\"enable_thinking\": false}' "
+                   "so the model answers without thinking")
+
+    def __init__(self, client, url, model):
+        self.client, self.url, self.model, self.digest = client, url, model, None
+        self.options = dict(SAMPLING)
+
+    def identify(self):
+        import httpx
+        try:
+            served = self.client.get(f"{self.url}/v1/models", timeout=10).json().get("data") or []
+        except (httpx.HTTPError, ValueError) as e:
+            unreachable(self.url, e)
+        self.model = self.model or (served[0].get("id") if served else None)
+        if not self.model:
+            sys.exit(f"The server at {self.url} names no model: set REFDESK_EXPAND_MODEL to record one.")
+
+    def send(self, system, user, seed, images=None, schema=None):
+        """(the reply, any thinking), or an httpx error."""
+        content = user
+        if images:
+            content = [{"type": "text", "text": user}] + [
+                {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{data}"}} for mime, data in images]
+        body = {"model": self.model, "max_tokens": MAX_REPLY_TOKENS, "seed": seed, **self.options,
+                "messages": [{"role": "system", "content": system}, {"role": "user", "content": content}]}
+        response = self.client.post(f"{self.url}/v1/chat/completions", json=body, timeout=600)
+        response.raise_for_status()
+        message = response.json()["choices"][0]["message"]
+        reply, thinking = split_thinking(message.get("content") or "")
+        return reply, ((message.get("reasoning_content") or "").strip() or thinking)
+
+
+SERVERS = {"ollama": Ollama, "openai": OpenAICompatible}
+
+
+def ask(server, system, user, read, images=None, schema=None):
     """(read(reply), seed): another seed is tried when a reply does not read."""
     import httpx
     problem = None
     for seed in range(ATTEMPTS):
-        message = {"role": "user", "content": user, **({"images": images} if images else {})}
-        body = {"model": model, "stream": False, "think": False, "keep_alive": "30m",
-                "options": {**OPTIONS, "seed": seed},
-                "messages": [{"role": "system", "content": system}, message], **({"format": schema} if schema else {})}
         try:
-            response = client.post(f"{url}/api/chat", json=body, timeout=600)
-            response.raise_for_status()
-            reply = response.json()["message"]
+            content, thinking = server.send(system, user, seed, images, schema)
         except httpx.HTTPError as e:
             problem = f"request failed: {e}"
             time.sleep(2 ** seed)
             continue
-        if reply.get("thinking"):
-            raise SystemExit(f"{model} thought before answering although thinking was turned off; "
-                             "pick a model that can answer without thinking")
+        if thinking:
+            raise SystemExit(f"{server.model} thought before answering although thinking should be off: "
+                             f"{server.no_thinking}")
         try:
-            return read(reply["content"]), seed
+            return read(content), seed
         except ValueError as e:
             problem = str(e)
     raise RuntimeError(problem)
+
+
+def record_base(server, seed):
+    return {"api": server.api, "model": server.model, "model_digest": server.digest,
+            "options": {**server.options, "seed": seed}}
 
 
 def read_jsonl(path, key):
@@ -259,17 +357,17 @@ def read_jsonl(path, key):
     return found
 
 
-def expand_chunks(client, url, model, chunks, units, limit, workers):
+def expand_chunks(server, chunks, units, limit, workers):
     done = read_jsonl(EXPANSIONS, "chunk_id")
-    todo = [c for c in chunks if not current(done.get(c["id"]), c, model)]
+    todo = [c for c in chunks if not current(done.get(c["id"]), c, server.model)]
     skipped = len(chunks) - len(todo)
     if limit is not None:
         todo = todo[:limit]
     pages = {}
     for c in todo:
         pages.setdefault(c["unit_id"], []).append(c)
-    digest = model_digest(client, url, model)
-    print(f"Chunks: {model} ({digest[:12]}) at {url}, prompt {PROMPT_VERSION}: {len(todo)} chunks from "
+    print(f"Chunks: {server.model}{f' ({server.digest[:12]})' if server.digest else ''} at {server.url} "
+          f"({server.api} API), prompt {PROMPT_VERSION}: {len(todo)} chunks from "
           f"{len(pages)} pages to expand, {skipped} already done, {workers} workers")
 
     lock, made, failed = threading.Lock(), [], []
@@ -282,15 +380,14 @@ def expand_chunks(client, url, model, chunks, units, limit, workers):
         for c in page_chunks:
             began = time.perf_counter()
             try:
-                (questions, context), seed = chat(client, url, model, SYSTEM, user_prompt(unit, c), parse,
-                                                  schema=SCHEMA)
+                (questions, context), seed = ask(server, SYSTEM, user_prompt(unit, c), parse, schema=SCHEMA)
             except RuntimeError as e:
                 with lock:
                     failed.append((c["id"], str(e)))
                 continue
             record = {"chunk_id": c["id"], "unit_id": c["unit_id"], "text_sha256": text_sha256(c["text"]),
-                      "model": model, "model_digest": digest, "prompt_version": PROMPT_VERSION,
-                      "options": {**OPTIONS, "seed": seed}, "questions": questions, "context": context,
+                      **record_base(server, seed), "prompt_version": PROMPT_VERSION,
+                      "questions": questions, "context": context,
                       "seconds": round(time.perf_counter() - began, 2),
                       "created": datetime.now(timezone.utc).isoformat(timespec="seconds")}
             with lock:
@@ -309,7 +406,7 @@ def expand_chunks(client, url, model, chunks, units, limit, workers):
 
     if limit is None and not failed:
         latest = read_jsonl(EXPANSIONS, "chunk_id")  # one current line per chunk, in chunk order
-        keep = [latest[c["id"]] for c in chunks if current(latest.get(c["id"]), c, model)]
+        keep = [latest[c["id"]] for c in chunks if current(latest.get(c["id"]), c, server.model)]
         EXPANSIONS.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in keep), encoding="utf-8")
     if limit is not None:
         by_id = {c["id"]: c for c in chunks}
@@ -325,7 +422,7 @@ def expand_chunks(client, url, model, chunks, units, limit, workers):
     return failed
 
 
-def describe_images(client, url, model, chunks, units, show):
+def describe_images(server, chunks, units, show):
     by_unit = {}
     for c in chunks:
         by_unit.setdefault(c["unit_id"], []).append(c)
@@ -336,8 +433,7 @@ def describe_images(client, url, model, chunks, units, show):
                 ids = [c["id"] for c in by_unit.get(unit["id"], []) if src in c["text"]]
                 images.setdefault(urljoin(unit["url"], src), (unit, src, alt, ids))
     done = read_jsonl(IMAGE_DESCRIPTIONS, "url")
-    digest = model_digest(client, url, model)
-    print(f"\nImages: {model} ({digest[:12]}), prompt {IMAGE_PROMPT_VERSION}: {len(images)} without useful alt text")
+    print(f"\nImages: {server.model}, prompt {IMAGE_PROMPT_VERSION}: {len(images)} without useful alt text")
 
     keep, failed = [], []
     for image_url, (unit, src, alt, ids) in images.items():
@@ -350,19 +446,19 @@ def describe_images(client, url, model, chunks, units, show):
             continue
         data = path.read_bytes()
         record = done.get(image_url)
-        if not current_image(record, sha256(data), model):
+        if not current_image(record, sha256(data), server.model):
             heading_path = next((c["heading_path"] for c in by_unit.get(unit["id"], []) if c["id"] in ids),
                                 [unit["title"]])
             began = time.perf_counter()
             try:
-                description, seed = chat(client, url, model, IMAGE_SYSTEM, image_prompt(unit, src, heading_path),
-                                         parse_description, images=[base64.b64encode(data).decode("ascii")])
+                description, seed = ask(server, IMAGE_SYSTEM, image_prompt(unit, src, heading_path),
+                                        parse_description,
+                                        images=[(IMAGE_TYPES[path.suffix.lower()], base64.b64encode(data).decode("ascii"))])
             except RuntimeError as e:
                 failed.append((image_url, str(e)))
                 continue
             record = {"url": image_url, "src": src, "unit_id": unit["id"], "chunk_ids": ids, "alt": alt,
-                      "image_sha256": sha256(data), "model": model, "model_digest": digest,
-                      "prompt_version": IMAGE_PROMPT_VERSION, "options": {**OPTIONS, "seed": seed},
+                      "image_sha256": sha256(data), **record_base(server, seed), "prompt_version": IMAGE_PROMPT_VERSION,
                       "description": description, "seconds": round(time.perf_counter() - began, 2),
                       "created": datetime.now(timezone.utc).isoformat(timespec="seconds")}
             if show:
@@ -376,16 +472,23 @@ def describe_images(client, url, model, chunks, units, show):
 def main():
     parser = argparse.ArgumentParser(description="Generate matching-only text for chunks and images.")
     parser.add_argument("--limit", type=int, help="expand only this many chunks, and print what came back")
-    parser.add_argument("--workers", type=int, default=4, help="pages in flight at once (match OLLAMA_NUM_PARALLEL)")
+    parser.add_argument("--workers", type=int, default=4,
+                        help="pages in flight at once (match KoboldCpp's --parallelrequests or OLLAMA_NUM_PARALLEL)")
     args = parser.parse_args()
 
     import httpx
-    url, model, vision_model = settings()
+    api, url, model, vision_model = settings()
     chunks = [json.loads(line) for line in CHUNKS.read_text(encoding="utf-8").splitlines() if line]
     units = {u["id"]: u for u in map(json.loads, UNITS.read_text(encoding="utf-8").splitlines())}
     client = httpx.Client(limits=httpx.Limits(max_connections=args.workers))
-    failed = expand_chunks(client, url, model, chunks, units, args.limit, args.workers)
-    failed += describe_images(client, url, vision_model, chunks, units, show=args.limit is not None)
+    server = SERVERS[api](client, url, model)
+    server.identify()
+    vision = server  # KoboldCpp serves its one model, with its projector, for images too
+    if api == "ollama" and vision_model != model:
+        vision = Ollama(client, url, vision_model)
+        vision.identify()
+    failed = expand_chunks(server, chunks, units, args.limit, args.workers)
+    failed += describe_images(vision, chunks, units, show=args.limit is not None)
     for key, problem in failed[:10]:
         print(f"  {key}: {problem}")
     sys.exit(1 if failed else 0)

@@ -95,6 +95,15 @@ class ExpansionReplies(unittest.TestCase):
                 expand.parse(reply)
             self.assertIn(problem, str(caught.exception))
 
+    def test_a_reply_in_a_code_fence_is_read_inside_it(self):
+        self.assertEqual(expand.parse("```json\n" + self.GOOD + "\n```")[1], "It is about trunk.")
+        self.assertEqual(expand.parse("```\n" + self.GOOD + "\n```")[1], "It is about trunk.")
+
+    def test_thinking_is_told_apart_from_the_reply(self):
+        self.assertEqual(expand.split_thinking("<think>\n\n</think>\n\n{}"), ("{}", ""))  # thinking off
+        self.assertEqual(expand.split_thinking("<think>Let me see.</think>{}"), ("{}", "Let me see."))
+        self.assertEqual(expand.split_thinking("{}"), ("{}", ""))
+
     def test_the_prompt_puts_the_page_before_the_passage_with_links_reduced(self):
         unit = {"title": "Trunk", "text": "Intro. See [the guide](https://example.org/guide).\n\n" + TEXT}
         prompt = expand.user_prompt(unit, CHUNK)
@@ -147,7 +156,7 @@ class Images(unittest.TestCase):
 
     def test_a_description_is_one_paragraph(self):
         self.assertEqual(expand.parse_description("A bar chart.\n\nIt shows WIP."), "A bar chart. It shows WIP.")
-        for bad in ["", "  \n ", "word " * 201]:
+        for bad in ["", "  \n ", "word " * 201, "NO IMAGE", "No image."]:
             with self.assertRaises(ValueError):
                 expand.parse_description(bad)
 

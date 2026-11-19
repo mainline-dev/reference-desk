@@ -62,7 +62,7 @@ with a saved run:
 
 A change wins if it fixes at least 3 questions and breaks at most 1, or breaks none
 and raises the fused recall@8. `scripts/expand.py` writes questions and context for
-each chunk with a local model under Ollama, for the expansion variants. That text is
+each chunk with a local model under KoboldCpp or Ollama, for the expansion variants. That text is
 only matched against: it is never shown, quoted or cited.
 
 The tests need neither the corpus nor the network:
