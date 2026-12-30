@@ -15,7 +15,8 @@ def verify(version, answer, text, unit):
     spec = importlib.util.spec_from_file_location("verify_run", SCRIPT)
     script = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(script)
-    chunk = {"id": f"{unit['id']}#0", "unit_id": unit["id"], "start": 0, "text": text, "heading_path": [unit["title"]]}
+    chunk = {"id": f"{unit['id']}#0", "unit_id": unit["id"], "start": 0, "text": text,
+             "heading_path": ["The page's heading"]}
     printed = io.StringIO()
     with tempfile.TemporaryDirectory() as folder, contextlib.chdir(folder), contextlib.redirect_stdout(printed):
         Path("corpus").mkdir()
