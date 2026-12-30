@@ -456,14 +456,16 @@ def check(record):
             add_quote(quote, n, find(quote, n, ids, chunks))
         if sides:
             add_sides(sides, conflict)
-        for name, text in (("summary", summary), ("disagreement", disagreement)):
-            if text:
-                lead, why = f"{name.capitalize()}, model's wording: ", f"a {name} with no checked quote"
-                supported = counts["checked"] > 0
-                if name == "disagreement" and version in SIDED:
-                    supported, why = False, "a disagreement without its sides"
-                    lead = f"Flagged ({why}): "
-                add_wording(text, supported, why, f"{name}, model's wording", lead)
+        supported = counts["checked"] > 0
+        if summary:
+            add_wording(summary, supported, "a summary with no checked quote", "summary, model's wording",
+                        "Summary, model's wording: ")
+        if disagreement and version in SIDED:
+            why = "a disagreement without its sides"
+            add_wording(disagreement, False, why, lead=f"Flagged ({why}): ")
+        elif disagreement:
+            add_wording(disagreement, supported, "a disagreement with no checked quote",
+                        "disagreement, model's wording", "Disagreement, model's wording: ")
         rendered = render(parts)
         # Coverage of the rendered answer's content: its quotes and the model's lines,
         # not the credits and the note on adapted text the renderer adds.
