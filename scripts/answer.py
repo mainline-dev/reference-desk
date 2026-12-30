@@ -5,8 +5,8 @@ Runs the same fused search as search.py, puts the top PASSAGES of its top 20 in
 the prompt as [c1] to [c8], asks the model (scripts/llm.py, set up in .env),
 saves the answer to corpus/answers/<timestamp>.json and checks it with verify.py.
 
-Usage (from the repo root): ./scripts/answer.py "question" [--prompt v1|v2]
-The prompt version (default v1) is saved with the answer. Exits 1 if any claim is flagged.
+Usage (from the repo root): ./scripts/answer.py "question" [--prompt v1|v2|v3|v4|v5]
+The prompt version (default v5) is saved with the answer. Exits 1 if any claim is flagged.
 """
 import argparse
 import json
@@ -36,22 +36,56 @@ RULES_V3 = [
     '"disagreement" is optional: which sources disagree, and on what.',
     'If the passages do not answer the question, reply exactly: {"quotes": []}',
 ]
+RULES_V4 = [
+    *RULES_V3[:3],
+    '"sides" is for passages that recommend different things about what the question asks. Compare them before you '
+    'reply: two pages of the same source can differ too.',
+    'Give "sides" one entry for each position, so two or more. "position" is one sentence in your own words, and '
+    '"quotes" is at least one quote that states that position, from a page that no other side quotes.',
+    'If the passages agree, or are only about different things, leave "sides" as an empty list.',
+    'A quote in "sides" is not repeated in the first "quotes".',
+    'If the passages do not answer the question, reply exactly: {"quotes": [], "sides": []}',
+]
+RULES_V5 = [
+    *RULES_V3[:3],
+    'Most questions have no disagreement: leave "conflict" empty and "sides" as an empty list. Passages that give '
+    'different advice, more detail or another reason agree, as long as a team could follow all of them.',
+    'Passages disagree only if a team could not follow both, because one says to do what another says not to do. '
+    'Then "conflict" is one sentence naming what they cannot both have, and "sides" has one entry for each position, '
+    'so two or more.',
+    'In each side, "position" is one sentence in your own words, and "quotes" is at least one quote in which the '
+    'passage itself recommends that position, from a page that no other side quotes.',
+    'A passage that describes a problem, a bad practice or what some teams do is not recommending it.',
+    'Two pages of the same source can disagree.',
+    'A quote in "sides" is not repeated in the first "quotes".',
+    'If the passages do not answer the question, reply exactly: {"quotes": [], "sides": []}',
+]
 INTRO = "You answer questions using only the numbered passages you are given."
-JSON_FORM = ('Reply with JSON only, in this form:\n'
-             '{"quotes": [{"quote": "...", "passage": "c3"}], "summary": "...", "disagreement": "..."}')
+JSON_FORM = "Reply with JSON only, in this form:\n"
+FORMS = {
+    "v3": JSON_FORM + '{"quotes": [{"quote": "...", "passage": "c3"}], "summary": "...", "disagreement": "..."}',
+    "v4": JSON_FORM + ('{"quotes": [{"quote": "...", "passage": "c3"}], "summary": "...", '
+                       '"sides": [{"position": "...", "quotes": [{"quote": "...", "passage": "c5"}]}]}'),
+    "v5": JSON_FORM + ('{"quotes": [{"quote": "...", "passage": "c3"}], "summary": "...", "conflict": "...", '
+                       '"sides": [{"position": "...", "quotes": [{"quote": "...", "passage": "c5"}]}]}'),
+}
 
 # Each version of the prompt, kept unchanged once used, so saved answers can be compared.
-# v3 is structured: the model replies with JSON, and verify.py renders the answer.
+# v3 and later are structured: the model replies with JSON, and verify.py renders the answer.
+# v4 asks for each side of a disagreement on its own, with its quotes. v5 also asks what they
+# conflict on, as v4 reported disagreements between passages that agree.
 RULES = {
     "v1": RULES_V1,
     "v2": RULES_V1 + ["Every sentence must contain a quote, except one sentence naming the sources when they disagree."],
     "v3": RULES_V3,
+    "v4": RULES_V4,
+    "v5": RULES_V5,
 }
-DEFAULT_PROMPT = "v1"
+DEFAULT_PROMPT = "v5"  # chosen on 2026-12-30: 17 of 29 dev answers passed, and 15 with v1
 
 
 def system(version):
-    form = f"{JSON_FORM}\n\n" if version in verify.STRUCTURED else ""
+    form = f"{FORMS[version]}\n\n" if version in FORMS else ""
     return f"{INTRO}\n\n{form}Rules:\n" + "\n".join(f"- {rule}" for rule in RULES[version])
 
 

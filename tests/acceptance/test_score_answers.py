@@ -72,13 +72,14 @@ class ScoreAnswers(unittest.TestCase):
         return request["messages"][1]["content"].rpartition("Question: ")[2]
 
     def score(self, *options):
-        """Runs score_answers.py with these options and returns what it printed."""
+        """Runs score_answers.py with these options and returns what it printed. The stand-in's
+        replies are written for prompt v1."""
         spec = importlib.util.spec_from_file_location("score_answers_run", SCRIPTS / "score_answers.py")
         scoring = importlib.util.module_from_spec(spec)
         printed = io.StringIO()
         with mock.patch.dict(sys.modules, {**self.api.modules(), "search": stand_in_search()}), \
                 mock.patch.object(sys, "path", [str(SCRIPTS), *sys.path]), \
-                mock.patch.object(sys, "argv", ["score_answers.py", *options]), \
+                mock.patch.object(sys, "argv", ["score_answers.py", "--prompt", "v1", *options]), \
                 mock.patch.dict(os.environ, {"REFDESK_API_KEY": "key", "REFDESK_MODEL": "a-model"}), \
                 contextlib.redirect_stdout(printed), contextlib.redirect_stderr(printed):
             for name in ("llm", "answer", "verify", "eval"):

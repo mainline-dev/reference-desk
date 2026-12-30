@@ -6,6 +6,8 @@
 #
 # A source can be a git clone or a plain folder of .md and .txt files.
 #
+# name is what answers call the source when sources disagree.
+#
 # Optional: include and exclude (globs relative to the content folder),
 # content (the content folder, if the guess is wrong), base_url (the published
 # site, if the Hugo config does not say), url (one link for every page in a
@@ -15,21 +17,25 @@
 # commit.
 
 ["dora.dev"]
+name = "DORA"
 licence = "CC BY 4.0"
 attribution = "DORA, Google LLC, dora.dev"
 include = ["capabilities/*/index.md"]
 
 ["cd-manifesto"]
+name = "MinimumCD"
 # minimumcd.org is now just the manifesto. The practice pages are in cd-migration.
 licence = "CC BY 4.0"
 attribution = "MinimumCD Authors, minimumcd.org"
 include = ["_index.md"]
 
 ["cd-migration"]
+name = "Beyond MinimumCD"
 licence = "CC BY 4.0"
 attribution = "CD Migration Authors, beyond.minimumcd.org (adapted from MinimumCD.org and the Dojo Consortium)"
 
 ["twelve-factor"]
+name = "Twelve-Factor"
 # The updated manifesto is not published as a site yet.
 licence = "CC BY 4.0"
 attribution = "Twelve-Factor App authors, github.com/twelve-factor/twelve-factor"
@@ -37,6 +43,7 @@ content = "content"
 exclude = ["toc.md"]
 
 ["mainline"]
+name = "Mainline"
 # A placeholder: the docs are moving to Markdown in content/docs, and this
 # indexes nothing until that lands. index.md is https://mainline.dev/docs.
 licence = "All rights reserved"

@@ -43,12 +43,25 @@ With the structured prompt (v3) the model returns JSON quotes, an
 optional summary and an optional note of disagreement, and the answer
 is rendered from what checked.
 
+Prompt v4, added on 30 December 2026, asks for each side of a
+disagreement on its own, with its quotes. The answer names each side's
+source, or its page when one source holds both. The disagreement is
+flagged unless there are two sides or more, each with a checked quote
+from a page that no other side quotes. That the quotes really disagree
+is still the model's judgement.
+
+In a run of the dev questions, v4 reported a disagreement on 10 of 19
+ordinary questions whose passages agree. Prompt v5 also asks what the
+sides conflict on, and says that passages disagree only if a team could
+not follow both. It did so on 2 of the 19. It is the default, as 17 of
+29 dev answers passed with it, and 15 with v1.
+
 This applies the AIS framework of Rashkin et al. (2023), under which
 output about the world "is to be verified against an independent,
 provided source", with a check a program can run.
 
 When the passages do not answer the question, the reply is "Not in the
-sources." (or, in v3, an empty list of quotes). As with unanswerable
+sources." (or, in v3 and v4, an empty list of quotes). As with unanswerable
 questions in SQuAD, a system must "determine when no answer is
 supported by the paragraph and abstain from answering" (Rajpurkar et
 al. 2018).

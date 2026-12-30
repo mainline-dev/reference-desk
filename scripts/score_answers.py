@@ -24,7 +24,7 @@ to corpus/scores/<timestamp>.json. A run sends one paid request per question if
 the model in .env is a paid one. Judging sends none.
 
 Usage (from the repo root):
-  ./scripts/score_answers.py [--prompt v1|v2|v3] [--show-holdout]
+  ./scripts/score_answers.py [--prompt v1|v2|v3|v4|v5] [--show-holdout]
   ./scripts/score_answers.py --judge ID pass|fail [--show-holdout]
 --judge judges an answer in the latest saved run.
 """

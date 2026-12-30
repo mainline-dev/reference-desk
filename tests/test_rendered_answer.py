@@ -55,5 +55,63 @@ class MissingDetails(unittest.TestCase):
         self.assertEqual(self.credit({"id": "a", "title": "Trunk"})[1], "?. ?")
 
 
+class Sides(unittest.TestCase):
+    PAGES = [("One.", {"id": "cd-migration/a", "title": "Page A"}), ("Two.", {"id": "cd-migration/b", "title": "Page B"}),
+             ("Three.", {"id": "dora.dev/c", "title": "Page C"})]
+
+    def sided(self, *sides, **reply):
+        sides = [{"position": position, "quotes": [{"quote": quote, "passage": passage} for quote, passage in quotes]}
+                 for position, quotes in sides]
+        return verify("v4", json.dumps({"quotes": [], "sides": sides, **reply}), *self.PAGES[0], *self.PAGES[1:])
+
+    def test_a_source_on_two_sides_is_named_with_its_page(self):
+        code, _, answer = self.sided(("A.", [("One.", 1)]), ("B.", [("Two.", 2)]), ("C.", [("Three.", 3)]))
+        self.assertEqual(code, 0)
+        for line in ["Beyond MinimumCD (Page A), model's wording: A.", "Beyond MinimumCD (Page B), model's wording: B.",
+                     "DORA, model's wording: C."]:
+            self.assertIn(line, answer["rendered"])
+
+    def test_a_summary_may_rest_on_the_quotes_of_the_sides(self):
+        code, _, answer = self.sided(("A.", [("One.", 1)]), ("C.", [("Three.", 3)]), summary="They differ.")
+        self.assertEqual((code, answer["claims"]), (0, {"checked": 2, "unchecked": 4, "flagged": 0}))
+
+    def test_a_side_with_no_position_is_flagged(self):
+        code, _, answer = self.sided(("A.", [("One.", 1)]), ("", [("Three.", 3)]))
+        self.assertEqual(code, 1)
+        self.assertIn("Flagged (a side has no position)", answer["rendered"])
+
+    def test_the_only_quoted_side_is_named_by_its_source(self):
+        code, _, answer = self.sided(("A.", [("One.", 1)]), ("C.", []))
+        self.assertEqual(code, 1)
+        self.assertIn("Beyond MinimumCD, model's wording: A.", answer["rendered"])
+
+    def test_sides_in_another_shape_are_flagged(self):
+        for sides in ["They differ.", ["They differ."], [{"position": "A.", "quotes": "One."}]]:
+            code, _, answer = verify("v4", json.dumps({"quotes": [], "sides": sides}), *self.PAGES[0])
+            self.assertEqual((code, answer["claims"]["flagged"]), (1, 1))
+
+class Conflict(unittest.TestCase):
+    """Prompt v5 also asks what the sides conflict on."""
+
+    def answer(self, **reply):
+        sides = [{"position": f"{quote} is right.", "quotes": [{"quote": quote, "passage": passage}]}
+                 for quote, passage in (("One.", 1), ("Three.", 3))]
+        code, _, answer = verify("v5", json.dumps({"quotes": [], "sides": sides, **reply}),
+                                 *Sides.PAGES[0], *Sides.PAGES[1:])
+        return code, answer["rendered"]
+
+    def test_the_answer_says_what_the_sides_conflict_on(self):
+        code, answer = self.answer(conflict="Which one is right.")
+        self.assertEqual(code, 0)
+        self.assertIn("The sources disagree, model's wording: Which one is right.", answer)
+
+    def test_sides_with_no_conflict_are_flagged(self):
+        code, answer = self.answer()
+        self.assertEqual(code, 1)
+        self.assertIn("Flagged (it does not say what the sides conflict on): The sources disagree.", answer)
+
+    def test_a_conflict_with_no_sides_is_no_disagreement(self):
+        self.assertEqual(self.answer(sides=[], conflict="None."), (0, "Not in the sources."))
+
 if __name__ == "__main__":
     unittest.main()

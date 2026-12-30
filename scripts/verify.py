@@ -23,6 +23,13 @@ quotes with their source's title, URL, licence and attribution, failed quotes
 marked flagged, and the summary and disagreement labelled as the model's
 wording. An empty quotes list means "Not in the sources.".
 
+Prompt v4 asks for each side of a disagreement on its own: a position in the
+model's words, with its quotes. The answer names the source of each side, or
+its page when the sides are from one source. The disagreement is flagged unless
+there are two sides or more, each with a checked quote from a page that no
+other side quotes. Prompt v5 also asks what the sides conflict on, and is
+flagged without it. That the quotes really disagree is the model's judgement.
+
 An answer with a checked quote also says that its text was adapted for search.
 
 Quote coverage is the share of the answer's words that are inside checked
@@ -37,10 +44,12 @@ import hashlib
 import json
 import re
 import sys
+import tomllib
 from pathlib import Path
 
 CHUNKS = Path("corpus/chunks.jsonl")
 UNITS = Path("corpus/units.jsonl")
+SOURCES = Path(__file__).resolve().parents[1] / "sources.toml"
 ANSWERS = Path("corpus/answers")
 NOT_IN_SOURCES = "Not in the sources."
 ADAPTED = "The quotes are from text that was adapted for search: see SOURCES.md."
@@ -202,28 +211,70 @@ def sentences(answer):
     return found
 
 
-STRUCTURED = {"v3"}  # prompt versions whose reply is JSON: quotes, summary, disagreement
+STRUCTURED = {"v3", "v4", "v5"}  # prompt versions whose reply is JSON: quotes, a summary and any disagreement
+SIDED = {"v4", "v5"}  # those of them that give each side of a disagreement on its own
+CONFLICT = {"v5"}  # those of them that also say what the sides conflict on
 
 
-def parse_structured(answer):
-    """(quotes, summary, disagreement) from a structured reply, or None if it is not
-    that JSON. quotes is [(quote, passage number or None)]; the others are "" if absent."""
+def parse_quotes(items):
+    """[(quote, passage number or None)] from a reply's list of quotes, or None if it is not one."""
+    if not isinstance(items or [], list):
+        return None
+    quotes = []
+    for item in items or []:
+        if not isinstance(item, dict) or not isinstance(item.get("quote"), str):
+            return None
+        number = re.fullmatch(r"\[?c?(\d+)\]?", str(item.get("passage", "")).strip())
+        quotes.append((item["quote"], int(number.group(1)) if number else None))
+    return quotes
+
+
+def parse_sides(items):
+    """[(position, quotes)] from a reply's list of sides, or None if it is not one. A side
+    with neither is left out."""
+    if not isinstance(items or [], list):
+        return None
+    sides = []
+    for item in items or []:
+        quotes = parse_quotes(item.get("quotes")) if isinstance(item, dict) else None
+        if quotes is None:
+            return None
+        sides.append((text_of(item, "position"), quotes))
+    return [side for side in sides if any(side)]
+
+
+def text_of(data, key):
+    return data[key].strip() if isinstance(data.get(key), str) else ""
+
+
+def parse_json(answer):
+    """The JSON object in a structured reply, or None if it is not one."""
     text = answer.strip()
     fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", text, re.S)  # a model may fence its JSON
     try:
         data = json.loads(fenced.group(1) if fenced else text)
     except ValueError:
         return None
-    if not isinstance(data, dict) or not isinstance(data.get("quotes", []), list):
+    return data if isinstance(data, dict) else None
+
+
+def parse_structured(answer):
+    """(quotes, summary, disagreement) from a structured reply, or None if it is not
+    that JSON. quotes is [(quote, passage number or None)]; the others are "" if absent."""
+    data = parse_json(answer)
+    quotes = None if data is None else parse_quotes(data.get("quotes"))
+    return None if quotes is None else (quotes, text_of(data, "summary"), text_of(data, "disagreement"))
+
+
+def parse_reply(answer, version):
+    """(quotes, summary, disagreement, sides, conflict) from a reply to this structured version, or None
+    if it is not the JSON it asks for. sides is empty for a version that does not ask for them.
+    conflict is what the sides conflict on, and "" with no sides."""
+    parsed, data = parse_structured(answer), parse_json(answer)
+    sides = parse_sides(data.get("sides")) if parsed and version in SIDED else []
+    if parsed is None or sides is None:
         return None
-    quotes = []
-    for item in data.get("quotes") or []:
-        if not isinstance(item, dict) or not isinstance(item.get("quote"), str):
-            return None
-        number = re.fullmatch(r"\[?c?(\d+)\]?", str(item.get("passage", "")).strip())
-        quotes.append((item["quote"], int(number.group(1)) if number else None))
-    text_of = lambda key: data[key].strip() if isinstance(data.get(key), str) else ""
-    return quotes, text_of("summary"), text_of("disagreement")
+    return *parsed, sides, text_of(data, "conflict") if sides and version in CONFLICT else ""
 
 
 def find(quote, n, ids, chunks):
@@ -250,9 +301,49 @@ def credit(chunk, units):
     return [f"{title}, {url}", f"{unit.get('licence', '?')}. {unit.get('attribution', '?')}"]
 
 
+def why_unbacked(positions, pages):
+    """Why the sides of a disagreement do not hold up, or None if they do. pages is, for each
+    side, the pages its checked quotes are from."""
+    if len(positions) < 2:
+        return "a disagreement needs two sides"
+    if not all(positions):
+        return "a side has no position"
+    if not all(pages):
+        return "a side has no checked quote"
+    for n, side in enumerate(pages):
+        if not side - set().union(*pages[:n], *pages[n + 1:]):
+            return "a side has no page of its own"
+    return None
+
+
+def name_sides(pages, units):
+    """(the source all the sides are from, or None if there are more, and what to call each
+    side). A side is called by its sources. Where another side has the same source, its pages
+    are named too, or alone if there is only one source."""
+    config = tomllib.loads(SOURCES.read_text(encoding="utf-8"))
+
+    def source(page):
+        key = units.get(page, {}).get("source") or page.split("/")[0]
+        return config.get(key, {}).get("name", key)
+
+    sources = [{source(page) for page in side} for side in pages]
+    every = set().union(*sources)
+    only = every.pop() if len(every) == 1 else None
+    names = []
+    for n, side in enumerate(pages):
+        others = set().union(*sources[:n], *sources[n + 1:])
+        called = set()
+        for page in side:
+            title = units.get(page, {}).get("title", page)
+            shared = title if only else f"{source(page)} ({title})"
+            called.add(shared if source(page) in others else source(page))
+        names.append(" and ".join(sorted(called)))
+    return only, names
+
+
 def says_not_in_sources(answer, version):
     """Whether an answer says only that the sources do not answer the question."""
-    parsed = parse_structured(answer) if version in STRUCTURED else None
+    parsed = parse_reply(answer, version) if version in STRUCTURED else None
     return flat(answer) == NOT_IN_SOURCES or bool(parsed and not any(parsed))
 
 
@@ -268,11 +359,11 @@ def cited(part):
 
 def render(parts):
     """A structured answer as readers see it, from its checked parts: each checked quote with
-    its credit, each flagged one with why, then the model's summary and disagreement."""
+    its credit, each flagged one with why, and the model's words after what they are."""
     lines = []
     for part in parts:
         if "wording" in part:
-            lines.append(f"{part['name'].capitalize()}, model's wording: {shown(part)}")
+            lines.append(part["lead"] + shown(part))
         elif part["outcome"] == "flagged":
             lines.append(f"Flagged ({part['why']}): {cited(part)}")
         else:
@@ -311,15 +402,37 @@ def check(record):
         saved.append(outcome)
         parts.append({**outcome, "credit": None if problem else credit(chunk, units)})
 
-    def add_wording(text, supported, why, label="model's wording, not from a source", name=None):
-        """The model's own words: unchecked beside a checked quote, flagged without one. name
-        says what they are in a structured answer: its summary or its disagreement."""
+    def add_wording(text, supported, why, label="model's wording, not from a source", lead=""):
+        """The model's own words: unchecked beside a checked quote, flagged without one. lead
+        goes before them in a structured answer, to say what they are."""
         outcome = "unchecked" if supported else "flagged"
         counts[outcome] += 1
-        parts.append({"wording": text, "outcome": outcome, "why": label if supported else why, "name": name})
+        parts.append({"wording": text, "outcome": outcome, "why": label if supported else why, "lead": lead})
+
+    def add_sides(sides, conflict):
+        """A disagreement: that there is one, then each side's position and its quotes."""
+        found = [[(quote, n, find(quote, n, ids, chunks)) for quote, n in quotes] for _, quotes in sides]
+        pages = [{chunk["unit_id"] for *_, (chunk, _, problem) in side if problem is None} for side in found]
+        why = why_unbacked([position for position, _ in sides], pages)
+        if not why and version in CONFLICT and not conflict:
+            why = "it does not say what the sides conflict on"
+        only, names = name_sides(pages, units)
+        who, lead = f"Pages of {only}" if only and not why else "The sources", f"Flagged ({why}): " if why else ""
+        if conflict:
+            add_wording(conflict, not why, why, "what the sides conflict on, model's wording",
+                        f"{lead}{who} disagree, model's wording: ")
+        else:
+            add_wording(f"{who} disagree.", not why, why, "the model's judgement, not from a source", lead)
+        for (position, _), side, name in zip(sides, found, names):
+            if position:
+                unquoted = "a position with no checked quote"
+                add_wording(position, bool(name), unquoted, f"position of {name}, model's wording",
+                            f"{name}, model's wording: " if name else f"Flagged ({unquoted}): ")
+            for quote, n, result in side:
+                add_quote(quote, n, result)
 
     structured = version in STRUCTURED
-    parsed = parse_structured(answer) if structured else None
+    parsed = parse_reply(answer, version) if structured else None
     no_claims = says_not_in_sources(answer, version)
     rendered, coverage, total = None, None, 0
     if no_claims:
@@ -328,14 +441,20 @@ def check(record):
         add_wording(f"the reply is not the JSON prompt {version} asks for", False, "")
         coverage, rendered = 0.0, answer
     elif structured:
-        # Prompt v3: verify each quote, then render the answer from what checked.
-        quotes, summary, disagreement = parsed
+        # Verify each quote, then render the answer from what checked.
+        quotes, summary, disagreement, sides, conflict = parsed
         for quote, n in quotes:
             add_quote(quote, n, find(quote, n, ids, chunks))
+        if sides:
+            add_sides(sides, conflict)
         for name, text in (("summary", summary), ("disagreement", disagreement)):
             if text:
-                add_wording(text, counts["checked"] > 0, f"a {name} with no checked quote",
-                            f"{name}, model's wording", name)
+                lead, why = f"{name.capitalize()}, model's wording: ", f"a {name} with no checked quote"
+                supported = counts["checked"] > 0
+                if name == "disagreement" and version in SIDED:
+                    supported, why = False, "a disagreement without its sides"
+                    lead = f"Flagged ({why}): "
+                add_wording(text, supported, why, f"{name}, model's wording", lead)
         rendered = render(parts)
         # Coverage of the rendered answer's content: its quotes and the model's lines,
         # not the credits and the note on adapted text the renderer adds.
