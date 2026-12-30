@@ -177,11 +177,15 @@ def find(quote, n, ids, chunks):
     return chunk, span, None
 
 
-def verify(path):
-    """Print every part of a saved answer as checked, unchecked or flagged, save the
-    counts and quote coverage in the answer file, and return 1 if anything is flagged."""
-    path = Path(path)
-    record = json.loads(path.read_text(encoding="utf-8"))
+def says_not_in_sources(answer, version):
+    """Whether an answer says only that the sources do not answer the question."""
+    parsed = parse_structured(answer) if version in STRUCTURED else None
+    return flat(answer) == NOT_IN_SOURCES or bool(parsed and not any(parsed))
+
+
+def check(record):
+    """Print every part of an answer as checked, unchecked or flagged, add the counts, the
+    quotes and quote coverage to its record, and return 1 if anything is flagged."""
     raw = CHUNKS.read_bytes()
     if record.get("chunks_sha256") and record["chunks_sha256"] != hashlib.sha256(raw).hexdigest():
         print(f"warning: {CHUNKS} has changed since this answer; checking against the current text\n")
@@ -225,11 +229,10 @@ def verify(path):
             counts["flagged"] += 1
             print(f"flagged    {text}\n           {why}")
 
-    print(f"Verifying {path}")
     structured = record.get("prompt_version") in STRUCTURED
     parsed = parse_structured(answer) if structured else None
     rendered, total = None, 0
-    if flat(answer) == NOT_IN_SOURCES or (parsed and not any(parsed)):
+    if says_not_in_sources(answer, record.get("prompt_version")):
         print(f'No claims: the answer is "{NOT_IN_SOURCES}"')
         coverage, rendered = None, NOT_IN_SOURCES if structured else None
     elif structured and parsed is None:
@@ -277,8 +280,17 @@ def verify(path):
     record["claims"], record["quote_coverage"], record["quotes"] = counts, coverage, saved
     if rendered is not None:
         record["rendered"] = rendered
-    path.write_text(json.dumps(record, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     return 1 if counts["flagged"] else 0
+
+
+def verify(path):
+    """Check a saved answer, save what was found in its file, and return 1 if anything is flagged."""
+    path = Path(path)
+    record = json.loads(path.read_text(encoding="utf-8"))
+    print(f"Verifying {path}")
+    flagged = check(record)
+    path.write_text(json.dumps(record, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return flagged
 
 
 def main():

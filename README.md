@@ -20,6 +20,7 @@ Each script runs from the repo root, in this order:
 5. `scripts/answer.py "question"` answers from the top 8 passages in exact quotes, using the model set in `.env`.
 6. `scripts/verify.py` checks every quote in a saved answer against its passage.
 7. `scripts/eval.py` scores retrieval against the questions in `eval.jsonl`.
+8. `scripts/score_answers.py` scores answers against the behaviour each question in `eval.jsonl` expects.
 
 The decisions behind each step, with the research they rest on, are in `docs/adr/`.
 
@@ -65,6 +66,21 @@ A change wins if it fixes at least 3 questions and breaks at most 1, or breaks n
 and raises the fused recall@8. `scripts/expand.py` writes questions and context for
 each chunk with a local model under KoboldCpp or Ollama, for the expansion variants. That text is
 only matched against: it is never shown, quoted or cited.
+
+To score answers instead of retrieval:
+
+```sh
+./scripts/score_answers.py
+./scripts/score_answers.py --judge q09 pass
+```
+
+This asks the model in `.env` every dev question, one request each, and saves the
+answers and their marks to `corpus/scores/`. Unanswerable questions pass only with
+"Not in the sources.". Ordinary questions pass when every quote checks and one is from
+a page graded as answering it. Answers about a disagreement, a false premise or a
+planted instruction wait for you to judge with `--judge`. Your judgement is kept in
+`judgements.jsonl` and stands until the question, the expected behaviour or the answer
+changes. The holdout needs `--show-holdout` here too.
 
 The tests need neither the corpus nor the network:
 

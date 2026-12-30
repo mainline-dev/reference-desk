@@ -10,7 +10,8 @@ class APIStatusError(Exception):
 
 
 class ModelAPI:
-    """Records every request, with the address it went to. Replies, or refuses with an error."""
+    """Records every request, with the address it went to. Replies with the text given, or what a
+    function of the request gives, or refuses with an error."""
 
     def __init__(self, reply="", provider=None, refuses=None):
         self.reply, self.provider, self.refuses, self.requests = reply, provider, refuses, []
@@ -27,7 +28,8 @@ class ModelAPI:
             self.requests.append({"base_url": base_url, **request})
             if self.refuses:
                 raise self.refuses
-            message = types.SimpleNamespace(content=self.reply)
+            reply = self.reply(request) if callable(self.reply) else self.reply
+            message = types.SimpleNamespace(content=reply)
             return types.SimpleNamespace(choices=[types.SimpleNamespace(message=message)], usage=None,
                                          model_extra={"provider": self.provider})
         return types.SimpleNamespace(chat=types.SimpleNamespace(completions=types.SimpleNamespace(create=create)))

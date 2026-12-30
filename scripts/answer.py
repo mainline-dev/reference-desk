@@ -78,23 +78,16 @@ def save(record):
     return path
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Answer a question from the reference desk.")
-    parser.add_argument("question")
-    parser.add_argument("--prompt", choices=sorted(RULES), default=DEFAULT_PROMPT, help="prompt version")
-    args = parser.parse_args()
-    question, version = args.question, args.prompt
-    config = llm.settings()  # before the search, so a missing key stops it straight away
-
-    chunks, vectors, manifest, model = search.load()
-    units = search.load_units()
+def ask(question, version, config, index, units):
+    """(the answer's record, the passages it was given) for one question. index is what
+    search.load() returns."""
+    chunks, vectors, manifest, model = index
     *_, fused = search.rankings(question, chunks, vectors, manifest, model)
     top = search.fused_order(fused, chunks)[:PASSAGES]
     passages = [(chunks[i], units.get(chunks[i]["unit_id"], {}).get("title", chunks[i]["heading_path"][0]))
                 for i in top]
-
     reply, provider, reasoning = llm.chat(config, system(version), prompt(question, passages))
-    path = save({
+    return {
         "question": question,
         "prompt_version": version,
         "model": config["model"],
@@ -105,14 +98,26 @@ def main():
         "chunks_sha256": manifest["chunks_sha256"],
         "answer": reply,
         "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-    })
+    }, passages
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Answer a question from the reference desk.")
+    parser.add_argument("question")
+    parser.add_argument("--prompt", choices=sorted(RULES), default=DEFAULT_PROMPT, help="prompt version")
+    args = parser.parse_args()
+    question, version = args.question, args.prompt
+    config = llm.settings()  # before the search, so a missing key stops it straight away
+
+    record, passages = ask(question, version, config, search.load(), search.load_units())
+    path, provider = save(record), record["provider"]
 
     print(f"Question: {question}\n")
     for n, (chunk, title) in enumerate(passages, 1):
         print(f"  [c{n}] {' > '.join(chunk['heading_path'])}")
     print(f"\nAnswer (prompt {version}, {config['model']}, zdr {'on' if config['zdr'] else 'off'}"
-          f"{', served by ' + provider if provider else ''}, reasoning tokens {reasoning}):"
-          f"\n\n{reply}\n\nSaved {path}\n")
+          f"{', served by ' + provider if provider else ''}, reasoning tokens {record['reasoning_tokens']}):"
+          f"\n\n{record['answer']}\n\nSaved {path}\n")
     sys.exit(verify.verify(path))
 
 
