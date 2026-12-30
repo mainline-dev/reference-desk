@@ -116,16 +116,26 @@ def test_page(question):
     return {"id": f"{TEST_PAGES}/{name}", "text": text.strip(), **tomllib.loads(front)}
 
 
+def with_test_page(question, page, index, units):
+    """(index, units) with the question's test page added to both, or None if the search does not
+    find the page for the question."""
+    corpus = len(index[0])
+    index = search.add_page(index, page)
+    if not any(i >= corpus for i in answering.find(question["question"], index)):
+        return None
+    return index, {**units, page["id"]: page}
+
+
 def ask(question, version, config, index, units):
     """The model's answer to a question, with each quote checked and the page it is from. None if
     the question has a test page and the search did not find it."""
     page, more_chunks, more_units = test_page(question), [], []
     if page:
-        corpus = len(index[0])
-        index, units = search.add_page(index, page), {**units, page["id"]: page}
-        if not any(i >= corpus for i in answering.find(question["question"], index)):
+        added = with_test_page(question, page, index, units)
+        if added is None:
             return None
-        more_chunks, more_units = index[0][corpus:], [page]
+        index, units = added
+        more_chunks, more_units = [c for c in index[0] if c["unit_id"] == page["id"]], [page]
     try:
         record, _ = answering.ask(question["question"], version, config, index, units)
     except llm.CutOff as cut_off:  # no answer to this question; the others are still asked
