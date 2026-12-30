@@ -15,14 +15,16 @@ Questions with no pages to find (unanswerable, and anything still pending, such
 as a steelman or injection page not yet written) are not scored here; they test
 answers, not retrieval.
 
-The dev and holdout splits are reported separately, overall and by question
-type. Dev questions are listed one by one. Then comes a failures report: each
-dev question with no grade-2 page in the fused top 8, where its grade-2 pages
-rank in each list, and which pages came back instead. Holdout questions are
-listed only with --show-holdout: tune on dev, and look at the holdout last.
-Every run is saved to corpus/evals/<timestamp>.json with the git commit.
+The dev split is reported overall, by question type and question by question.
+Then comes a failures report: each dev question with no grade-2 page in the fused
+top 8, where its grade-2 pages rank in each list, and which pages came back
+instead. The holdout is neither scored, shown nor saved unless asked for with
+--show-holdout, which reports it the same way: tune on dev, and look at the
+holdout last. Every run is saved to corpus/evals/<timestamp>.json with the git
+commit and whether the holdout was scored.
 
---variant scores a retrieval variant from experiments.py, on the dev split only.
+--variant scores a retrieval variant from experiments.py, on the dev split only:
+with --show-holdout it is refused.
 --compare compares a run with a saved one question by question. A question is
 fixed when no grade-2 page was in the fused top 8 before and one is now, and
 broken the other way round; better or worse by the rank of its first grade-2
@@ -160,22 +162,23 @@ def table(title, groups):
 
 def main():
     parser = argparse.ArgumentParser(description="Score retrieval against eval.jsonl.")
-    parser.add_argument("--show-holdout", action="store_true", help="also list holdout questions one by one")
+    parser.add_argument("--show-holdout", action="store_true", help="also score the holdout: only once tuning is finished")
     parser.add_argument("--variant", help="score a retrieval variant from experiments.py, on dev only")
     parser.add_argument("--compare", metavar="RUN", help="compare with a saved run, question by question")
     args = parser.parse_args()
+    if args.variant and args.show_holdout:
+        parser.error("the holdout cannot be scored for a trial change: drop --variant or --show-holdout")
 
     raw = EVAL.read_bytes()
     questions = [json.loads(line) for line in raw.decode("utf-8").splitlines() if line]
     chunks, vectors, manifest, model = search.load()
     titles = {u: unit.get("title", u) for u, unit in search.load_units().items()}
-    variant, splits = None, ("dev", "holdout")
+    variant, splits = None, ("dev", "holdout") if args.show_holdout else ("dev",)
     if args.variant:
         import experiments  # loaded only when needed: it brings the reranker and the model client
         if args.variant not in experiments.NAMES:
             parser.error(f"--variant must be one of {', '.join(experiments.NAMES)}")
         variant = experiments.Variant(args.variant, chunks, vectors, manifest, model)
-        splits = ("dev",)  # a variant never touches the holdout
 
     rows, grades_by_id = [], {}
     for q in questions:
@@ -205,12 +208,11 @@ def main():
         table(f"{split}: by question type", by_type)
         summary[split] = {"all": {m: average(in_split, m) for m in MODES},
                           "by_type": {t: {m: average(rs, m) for m in MODES} for t, rs in by_type}}
-        if split == "dev" or args.show_holdout:
-            print(f"\n{split}: question by question (MRR, and fused recall@8)")
-            print(f"  {'id':5}{'type':21}" + "".join(f"{m:>11}" for m in MODES) + f"{'fused r@8':>11}")
-            for r in in_split:
-                print(f"  {r['id']:5}{r['type']:21}" + "".join(f"{r['scores'][m]['MRR']:>11.2f}" for m in MODES)
-                      + f"{r['scores']['fused']['recall@8']:>11.2f}")
+        print(f"\n{split}: question by question (MRR, and fused recall@8)")
+        print(f"  {'id':5}{'type':21}" + "".join(f"{m:>11}" for m in MODES) + f"{'fused r@8':>11}")
+        for r in in_split:
+            print(f"  {r['id']:5}{r['type']:21}" + "".join(f"{r['scores'][m]['MRR']:>11.2f}" for m in MODES)
+                  + f"{r['scores']['fused']['recall@8']:>11.2f}")
 
     misses = [r for r in rows if r["split"] == "dev" and r["scores"]["fused"]["recall@8"] == 0]
     print(f"\ndev failures: no grade-2 page in the fused top {PROMPT_PASSAGES} ({len(misses)})")
@@ -231,6 +233,7 @@ def main():
     run = {
         "created": stamp.isoformat(timespec="seconds"),
         "variant": args.variant or "default",
+        "holdout_scored": "holdout" in splits,
         "git_commit": git("rev-parse", "HEAD"),
         "git_dirty": bool(git("status", "--porcelain", "--untracked-files=no")),
         "eval_sha256": hashlib.sha256(raw).hexdigest(),

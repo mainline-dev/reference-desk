@@ -49,8 +49,9 @@ from.
 
 This scores BM25, embeddings and the fused search on the dev questions, overall
 and by question type, and saves the run to `corpus/evals/`. The holdout
-questions are scored too, but listed one by one only with `--show-holdout`:
-tune on dev and look at the holdout last.
+questions are scored, shown and saved only with `--show-holdout`, and the saved
+run records that you asked: tune on dev and look at the holdout last. It is
+refused together with `--variant`.
 
 To try a change to retrieval without changing the defaults, score a variant from
 `scripts/experiments.py` on the dev questions and compare it, question by question,
