@@ -330,6 +330,23 @@ def place(quote, chunk):
     return {"heading": heading} if heading else None
 
 
+def checked_quote(quote, n, chunk, where):
+    """What an answer's record keeps of a quote that checks, given where place() found it. A quote
+    from the text also has its place in the page's text, and source_text is the quote as its
+    source has it, if that differs."""
+    outcome = {"quote": quote, "passage": n, "outcome": "checked", "chunk": chunk["id"], **where}
+    if "heading" in where:
+        source = where["heading"]
+    else:
+        source = chunk["text"][where["start"]:where["end"]]
+        outcome["unit_start"] = chunk["start"] + where["start"]
+        outcome["unit_end"] = chunk["start"] + where["end"]
+    source_text = as_in_source(quote, source)
+    if source_text != quote:
+        outcome["source_text"] = source_text
+    return outcome
+
+
 def find(quote, n, ids, chunks):
     """(the quote's chunk or None, where in it the quote is, as place() gives it, or None,
     and why it does not check, or None if it does)."""
@@ -458,16 +475,7 @@ class Outcomes:
             outcome = {"quote": quote, "passage": n, "outcome": "flagged", "why": problem}
         else:
             self.covered += len(words(quote))
-            outcome = {"quote": quote, "passage": n, "outcome": "checked", "chunk": chunk["id"], **where}
-            if "heading" in where:
-                source = where["heading"]
-            else:
-                source = chunk["text"][where["start"]:where["end"]]
-                # The slice of its unit's text too (chunk start + offset).
-                outcome["unit_start"], outcome["unit_end"] = (chunk["start"] + where[end] for end in ("start", "end"))
-            source_text = as_in_source(quote, source)
-            if source_text != quote:
-                outcome["source_text"] = source_text
+            outcome = checked_quote(quote, n, chunk, where)
         self.counts[outcome["outcome"]] += 1
         self.quotes.append(outcome)
         self.parts.append({**outcome, "credit": None if problem else credit(chunk, self.units)})
