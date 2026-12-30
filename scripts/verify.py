@@ -10,7 +10,8 @@ part of the answer gets one of three outcomes:
              style of quote marks, and bold, italic and code marks. Every word
              and all other punctuation must match. The model sees each
              [words](url) as its words, so that is what a quote is matched to.
-             A quote is shown as its source has it
+             A quote is shown as its source has it. A heading above the passage
+             can be quoted too, if it is a whole sentence and quoted whole
   unchecked  the model's own words in a sentence that also has a checked quote:
              shown dimmed, as the model's wording, not from a source
   flagged    a quote not in its passage or without a passage number, and the
@@ -38,8 +39,8 @@ An answer with a checked quote also says that its text was adapted for search.
 
 Quote coverage is the share of the answer's words that are inside checked
 quotes (for v3, of the rendered answer's quotes, summary and disagreement). The outcome counts, the coverage and every quote (with, when checked,
-its chunk and the exact slice of the chunk's text it matched) are saved in the
-answer file.
+its chunk and the exact slice of the chunk's text it matched, or the heading) are
+saved in the answer file.
 
 Usage (from the repo root): ./scripts/verify.py [corpus/answers/<file>.json]
 With no file, checks the latest answer. Exits 1 if anything is flagged.
@@ -71,6 +72,7 @@ MARKED = re.compile(
     rf"|(?<!\w)(?P<line>_{{1,3}})(?![\s_])(?P<lined>{SPAN})(?<![\s_])(?P=line)(?!\w)", re.S)
 ONE_QUOTE_MARK = str.maketrans(dict.fromkeys('"“”‘’', "'"))
 LIST_MARKER = re.compile(r"(?m)^[ \t]*(?:\d+[.)]|[-*+•])[ \t]+")  # "1. ", "- ": layout, not words
+HEADING_NUMBER = re.compile(r"^\s*\d+\\?[.)]\s+")  # "2. " or "2\. " before a heading's words
 HELD = re.compile(r"\x00(\d+)\x00")
 # Sentence breaks outside quotes: after . ! or ?, after a quote or citation when a
 # new sentence starts, and at line breaks.
@@ -185,6 +187,19 @@ def as_in_source(quote, source):
     source's slice by ignoring quote marks or bold marks."""
     written = reduce_links(source)[0]
     return quote if match_at(quote, written) else flat(written)
+
+
+def heading_quoted(quote, headings):
+    """The one of these headings that a quote is of, without its number, or None. Only a heading
+    that ends as a sentence does can be quoted, and only whole: the rest are labels, or
+    questions. The quote may leave out the number and the full stop."""
+    for heading in headings:
+        sentence = HEADING_NUMBER.sub("", heading).strip()
+        if sentence.endswith((".", "!")):
+            span = locate(HEADING_NUMBER.sub("", quote), sentence)
+            if span and span[0] == 0 and span[1] >= len(sentence) - 1:
+                return sentence
+    return None
 
 
 def words(text):
@@ -305,9 +320,19 @@ def parse_reply(answer, version):
     return Reply(*parsed, sides=sides, conflict=conflict, correction=correction)
 
 
+def place(quote, chunk):
+    """Where a quote is in a chunk: the start and end of its slice of the text, or else the
+    heading above the text, or None."""
+    span = locate(quote, chunk["text"])
+    if span:
+        return {"start": span[0], "end": span[1]}
+    heading = heading_quoted(quote, chunk["heading_path"])
+    return {"heading": heading} if heading else None
+
+
 def find(quote, n, ids, chunks):
-    """(the quote's chunk or None, the (start, end) of its slice of the chunk's text
-    or None, and why it does not check, or None if it does)."""
+    """(the quote's chunk or None, where in it the quote is, as place() gives it, or None,
+    and why it does not check, or None if it does)."""
     if n is None:
         return None, None, "the quote has no passage number"
     if not 1 <= n <= len(ids):
@@ -315,10 +340,8 @@ def find(quote, n, ids, chunks):
     chunk = chunks.get(ids[n - 1])
     if chunk is None:
         return None, None, f"{ids[n - 1]} is no longer in {CHUNKS}"
-    span = locate(quote, chunk["text"])
-    if span is None:
-        return chunk, None, f"not in [c{n}] ({chunk['id']})"
-    return chunk, span, None
+    where = place(quote, chunk)
+    return chunk, where, None if where else f"not in [c{n}] ({chunk['id']})"
 
 
 def credit(chunk, units):
@@ -390,8 +413,9 @@ def shown(part):
 
 
 def cited(part):
-    """A quote in quote marks, with its passage number if it has one."""
-    return f'"{shown(part)}"' + (f" [c{part['passage']}]" if part["passage"] else "")
+    """A quote in quote marks, after "Heading:" if it is one, with its passage number if it has one."""
+    label = "Heading: " if "heading" in part else ""
+    return f'{label}"{shown(part)}"' + (f" [c{part['passage']}]" if part["passage"] else "")
 
 
 def flagged(why):
@@ -429,16 +453,19 @@ class Outcomes:
 
     def add_quote(self, quote, n, result):
         """Record one quote's outcome, given find()'s result."""
-        chunk, span, problem = result
+        chunk, where, problem = result
         if problem:
             outcome = {"quote": quote, "passage": n, "outcome": "flagged", "why": problem}
         else:
             self.covered += len(words(quote))
-            # The exact slice of the chunk's text, and of its unit's (chunk start + offset).
-            outcome = {"quote": quote, "passage": n, "outcome": "checked", "chunk": chunk["id"],
-                       "start": span[0], "end": span[1],
-                       "unit_start": chunk["start"] + span[0], "unit_end": chunk["start"] + span[1]}
-            source_text = as_in_source(quote, chunk["text"][slice(*span)])
+            outcome = {"quote": quote, "passage": n, "outcome": "checked", "chunk": chunk["id"], **where}
+            if "heading" in where:
+                source = where["heading"]
+            else:
+                source = chunk["text"][where["start"]:where["end"]]
+                # The slice of its unit's text too (chunk start + offset).
+                outcome["unit_start"], outcome["unit_end"] = (chunk["start"] + where[end] for end in ("start", "end"))
+            source_text = as_in_source(quote, source)
             if source_text != quote:
                 outcome["source_text"] = source_text
         self.counts[outcome["outcome"]] += 1
@@ -567,7 +594,8 @@ def report(record, found):
         if part["outcome"] == "flagged":
             print(f"           {part['why']}")
         else:
-            for line in [*part["credit"], f"{part['chunk']} text[{part['start']}:{part['end']}]"]:
+            where = "heading" if "heading" in part else f"text[{part['start']}:{part['end']}]"
+            for line in [*part["credit"], f"{part['chunk']} {where}"]:
                 print(f"           {line}")
     counts, coverage = record["claims"], record["quote_coverage"]
     if found["from_json"]:

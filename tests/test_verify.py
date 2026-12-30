@@ -171,5 +171,38 @@ class NameSides(unittest.TestCase):
     def test_a_side_with_no_checked_quote_has_no_name(self):
         self.assertEqual(self.names({"x/1"}, set()), ("The X Guide", ["The X Guide", ""]))
 
+
+class Headings(unittest.TestCase):
+    """Quotes can come from a source's headings (Mainline story 4EFBC38E)."""
+    RULE = "A twelve-factor app’s logs are a stream of events."
+    CHUNKS = {"logs#0": {"id": "logs#0", "unit_id": "logs", "start": 0, "text": "Write to stdout.",
+                         "heading_path": ["XI. Logs", "Treat logs as event streams", "What is a log?", f"1\\. {RULE}"]},
+              "port#0": {"id": "port#0", "unit_id": "port", "start": 0, "text": "Bind to a port.",
+                         "heading_path": ["VII. Port binding", "2. Port binding lets an app serve others."]}}
+
+    def accepted(self, quote, passage=1):
+        """Whether a quote checks against passage 1, on logs, or 2, on ports."""
+        return verifier.find(quote, passage, ["logs#0", "port#0"], self.CHUNKS)[-1] is None
+
+    def test_a_heading_with_or_without_its_number_and_full_stop(self):
+        for quote in [self.RULE, f"1. {self.RULE}", f"1\\. {self.RULE}", self.RULE.rstrip("."), self.RULE.replace("’", "'")]:
+            self.assertTrue(self.accepted(quote), quote)
+
+    def test_a_changed_heading(self):
+        self.assertTrue(self.accepted(self.RULE))
+        for changed in [self.RULE.replace("stream", "file"), self.RULE.replace("are", "are not"), f"{self.RULE} Always."]:
+            self.assertFalse(self.accepted(changed), changed)
+
+    def test_a_label_is_not_a_quote(self):
+        self.assertTrue(self.accepted(self.RULE))
+        for label in ["XI. Logs", "Logs", "Treat logs as event streams", "What is a log?", "A twelve-factor app’s logs", "1."]:
+            self.assertFalse(self.accepted(label), label)
+
+    def test_a_heading_from_somewhere_else(self):
+        self.assertTrue(self.accepted("Port binding lets an app serve others.", passage=2))
+        self.assertFalse(self.accepted("Port binding lets an app serve others.", passage=1))
+        self.assertFalse(self.accepted(self.RULE, passage=2))
+
+
 if __name__ == "__main__":
     unittest.main()

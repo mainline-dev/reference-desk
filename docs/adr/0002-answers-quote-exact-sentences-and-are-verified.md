@@ -34,6 +34,13 @@ Quote marks and bold, italic and code marks were added on 30 December
 2026. In the first scoring run of 29 questions, 5 answers failed only
 because the model wrote 'logfile' for "logfile" or left out bold marks.
 
+Headings were added the same day. The model is shown the headings above
+each passage, and Twelve-Factor writes its rules as headings, so real
+quotes were flagged. A heading counts if it is above the cited passage,
+is quoted whole and ends as a sentence does. Its number may be left out.
+Labels, titles and questions do not count. The answer says that the
+quote is a heading.
+
 Every part of an answer is checked (an exact quote), unchecked (the
 model's own words beside a checked quote, labelled as its wording) or
 flagged (a sentence with no quote, or a quote not in its passage).
