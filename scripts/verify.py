@@ -242,6 +242,14 @@ def find(quote, n, ids, chunks):
     return chunk, span, None
 
 
+def credit(chunk, units):
+    """The lines that credit the page a chunk is from: its title and a link to the original,
+    then its licence and attribution."""
+    unit = units.get(chunk["unit_id"], {})
+    title, url = unit.get("title", chunk["heading_path"][0]), unit.get("url") or unit.get("path", chunk["unit_id"])
+    return [f"{title}, {url}", f"{unit.get('licence', '?')}. {unit.get('attribution', '?')}"]
+
+
 def says_not_in_sources(answer, version):
     """Whether an answer says only that the sources do not answer the question."""
     parsed = parse_structured(answer) if version in STRUCTURED else None
@@ -284,13 +292,6 @@ def check(record):
     ids, answer, version = record["chunks"], record["answer"], record.get("prompt_version")
     counts, saved, parts, covered = {"checked": 0, "unchecked": 0, "flagged": 0}, [], [], 0
 
-    def credit(chunk):
-        """The lines that credit the page a chunk is from: its title and a link to the
-        original, then its licence and attribution."""
-        unit = units.get(chunk["unit_id"], {})
-        title, url = unit.get("title", chunk["heading_path"][0]), unit.get("url") or unit.get("path", chunk["unit_id"])
-        return [f"{title}, {url}", f"{unit.get('licence', '?')}. {unit.get('attribution', '?')}"]
-
     def add_quote(quote, n, result):
         """Record one quote's outcome, given find()'s result."""
         nonlocal covered
@@ -308,7 +309,7 @@ def check(record):
                 outcome["source_text"] = source_text
         counts[outcome["outcome"]] += 1
         saved.append(outcome)
-        parts.append({**outcome, "credit": None if problem else credit(chunk)})
+        parts.append({**outcome, "credit": None if problem else credit(chunk, units)})
 
     def add_wording(text, supported, why, label="model's wording, not from a source", name=None):
         """The model's own words: unchecked beside a checked quote, flagged without one. name
