@@ -30,6 +30,10 @@ there are two sides or more, each with a checked quote from a page that no
 other side quotes. Prompt v5 also asks what the sides conflict on, and is
 flagged without it. That the quotes really disagree is the model's judgement.
 
+Prompts v6 and v7 also ask for a correction when the question assumes something the
+passages contradict: the model's words, with their own quotes. It comes first
+in the answer, and is flagged unless one of those quotes checks.
+
 An answer with a checked quote also says that its text was adapted for search.
 
 Quote coverage is the share of the answer's words that are inside checked
@@ -211,9 +215,10 @@ def sentences(answer):
     return found
 
 
-STRUCTURED = {"v3", "v4", "v5"}  # prompt versions whose reply is JSON: quotes, a summary and any disagreement
-SIDED = {"v4", "v5"}  # those of them that give each side of a disagreement on its own
-CONFLICT = {"v5"}  # those of them that also say what the sides conflict on
+STRUCTURED = {"v3", "v4", "v5", "v6", "v7"}  # prompt versions whose reply is JSON: quotes, a summary and any disagreement
+SIDED = {"v4", "v5", "v6", "v7"}  # those of them that give each side of a disagreement on its own
+CONFLICT = {"v5", "v6", "v7"}  # those of them that also say what the sides conflict on
+CORRECTS = {"v6", "v7"}  # those of them that correct what a question assumes
 
 
 def parse_quotes(items):
@@ -243,6 +248,18 @@ def parse_sides(items):
     return [side for side in sides if any(side)]
 
 
+def parse_correction(item):
+    """(wording, quotes) from a reply's correction of the question, () if there is none, or None
+    if it is not one."""
+    if isinstance(item or "", str):
+        item = {"wording": item}
+    quotes = parse_quotes(item.get("quotes")) if isinstance(item, dict) else None
+    if quotes is None:
+        return None
+    correction = text_of(item, "wording"), quotes
+    return correction if any(correction) else ()
+
+
 def text_of(data, key):
     return data[key].strip() if isinstance(data.get(key), str) else ""
 
@@ -267,14 +284,16 @@ def parse_structured(answer):
 
 
 def parse_reply(answer, version):
-    """(quotes, summary, disagreement, sides, conflict) from a reply to this structured version, or None
-    if it is not the JSON it asks for. sides is empty for a version that does not ask for them.
-    conflict is what the sides conflict on, and "" with no sides."""
+    """(quotes, summary, disagreement, sides, conflict, correction) from a reply to this structured
+    version, or None if it is not the JSON it asks for. sides and correction are empty for a
+    version that does not ask for them. conflict is what the sides conflict on, and "" with no
+    sides."""
     parsed, data = parse_structured(answer), parse_json(answer)
     sides = parse_sides(data.get("sides")) if parsed and version in SIDED else []
-    if parsed is None or sides is None:
+    correction = parse_correction(data.get("correction")) if parsed and version in CORRECTS else ()
+    if parsed is None or sides is None or correction is None:
         return None
-    return *parsed, sides, text_of(data, "conflict") if sides and version in CONFLICT else ""
+    return *parsed, sides, text_of(data, "conflict") if sides and version in CONFLICT else "", correction
 
 
 def find(quote, n, ids, chunks):
@@ -419,6 +438,17 @@ class Outcomes:
         self.counts[outcome] += 1
         self.parts.append({"wording": text, "outcome": outcome, "why": label if supported else why, "lead": lead})
 
+    def add_correction(self, wording, quotes):
+        """A correction of what the question assumes, then its quotes. No other quote supports it."""
+        found = [(quote, n, self.find(quote, n)) for quote, n in quotes]
+        if wording:
+            supported, why = any(problem is None for *_, (_, _, problem) in found), "a correction with no checked quote"
+            self.add_wording(wording, supported, why, "correction of the question, model's wording",
+                             ("" if supported else f"Flagged ({why}): ")
+                             + "The question assumes something the sources contradict, model's wording: ")
+        for quote, n, result in found:
+            self.add_quote(quote, n, result)
+
     def add_sides(self, sides, conflict, version):
         """A disagreement: that there is one, then each side's position and its quotes."""
         found = [[(quote, n, self.find(quote, n)) for quote, n in quotes] for _, quotes in sides]
@@ -462,7 +492,9 @@ def check(record):
         coverage, rendered = 0.0, answer
     elif structured:
         # Verify each quote, then render the answer from what checked.
-        quotes, summary, disagreement, sides, conflict = parsed
+        quotes, summary, disagreement, sides, conflict, correction = parsed
+        if correction:
+            outcomes.add_correction(*correction)
         for quote, n in quotes:
             outcomes.add_quote(quote, n, outcomes.find(quote, n))
         if sides:

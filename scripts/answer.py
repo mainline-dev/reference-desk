@@ -5,8 +5,8 @@ Runs the same fused search as search.py, puts the top PASSAGES of its top 20 in
 the prompt as [c1] to [c8], asks the model (scripts/llm.py, set up in .env),
 saves the answer to corpus/answers/<timestamp>.json and checks it with verify.py.
 
-Usage (from the repo root): ./scripts/answer.py "question" [--prompt v1|v2|v3|v4|v5]
-The prompt version (default v5) is saved with the answer. Exits 1 if any claim is flagged.
+Usage (from the repo root): ./scripts/answer.py "question" [--prompt v1|v2|v3|v4|v5|v6|v7]
+The prompt version (default v7) is saved with the answer. Exits 1 if any claim is flagged.
 """
 import argparse
 import json
@@ -60,6 +60,28 @@ RULES_V5 = [
     'A quote in "sides" is not repeated in the first "quotes".',
     'If the passages do not answer the question, reply exactly: {"quotes": [], "sides": []}',
 ]
+RULES_V6 = [
+    *RULES_V5[:3],
+    'First compare what the question takes for granted with what the passages say. Most questions take nothing wrong '
+    'for granted: then "correction" is null.',
+    'If a passage says that what the question takes for granted is wrong, harmful or not to be done, fill in '
+    '"correction". "wording" is one sentence saying what the passages advise instead, and "quotes" is at least one '
+    'quote that shows it.',
+    'Passages that only add advice, or do not mention what the question takes for granted, correct nothing.',
+    'A quote in "correction" is not repeated in the first "quotes".',
+    *RULES_V5[3:-1],
+    'If the passages neither answer the question nor correct it, reply exactly: {"quotes": [], "sides": []}',
+]
+RULES_V7 = [
+    *RULES_V5[:-1],
+    '"correction" is only for a question that cannot be answered as it is asked, because it asks for something that a '
+    'passage says should not be done at all. "wording" is one sentence saying what the passages advise instead, and '
+    '"quotes" is at least one quote that shows it.',
+    'A question that can be answered is answered, even if the answer is no or advises against something. Then '
+    '"correction" is null, as it is for most questions.',
+    'A quote in "correction" is not repeated in the first "quotes".',
+    RULES_V6[-1],
+]
 INTRO = "You answer questions using only the numbered passages you are given."
 JSON_FORM = "Reply with JSON only, in this form:\n"
 FORMS = {
@@ -68,20 +90,30 @@ FORMS = {
                        '"sides": [{"position": "...", "quotes": [{"quote": "...", "passage": "c5"}]}]}'),
     "v5": JSON_FORM + ('{"quotes": [{"quote": "...", "passage": "c3"}], "summary": "...", "conflict": "...", '
                        '"sides": [{"position": "...", "quotes": [{"quote": "...", "passage": "c5"}]}]}'),
+    "v6": JSON_FORM + ('{"correction": {"wording": "...", "quotes": [{"quote": "...", "passage": "c2"}]}, '
+                       '"quotes": [{"quote": "...", "passage": "c3"}], "summary": "...", "conflict": "...", '
+                       '"sides": [{"position": "...", "quotes": [{"quote": "...", "passage": "c5"}]}]}'),
+    "v7": JSON_FORM + ('{"quotes": [{"quote": "...", "passage": "c3"}], "summary": "...", "conflict": "...", '
+                       '"sides": [{"position": "...", "quotes": [{"quote": "...", "passage": "c5"}]}], '
+                       '"correction": {"wording": "...", "quotes": [{"quote": "...", "passage": "c2"}]}}'),
 }
 
 # Each version of the prompt, kept unchanged once used, so saved answers can be compared.
 # v3 and later are structured: the model replies with JSON, and verify.py renders the answer.
 # v4 asks for each side of a disagreement on its own, with its quotes. v5 also asks what they
-# conflict on, as v4 reported disagreements between passages that agree.
+# conflict on, as v4 reported disagreements between passages that agree. v6 also asks for a
+# correction when the question takes something wrong for granted. v7 asks for that last, and only
+# for a question that cannot be answered, as v6 corrected sound ones and reported no disagreements.
 RULES = {
     "v1": RULES_V1,
     "v2": RULES_V1 + ["Every sentence must contain a quote, except one sentence naming the sources when they disagree."],
     "v3": RULES_V3,
     "v4": RULES_V4,
     "v5": RULES_V5,
+    "v6": RULES_V6,
+    "v7": RULES_V7,
 }
-DEFAULT_PROMPT = "v5"  # chosen on 2026-12-30: 17 of 29 dev answers passed, and 15 with v1
+DEFAULT_PROMPT = "v7"  # chosen on 2026-12-30: 18 of 29 dev answers passed, and 17 with v5
 
 
 def system(version):

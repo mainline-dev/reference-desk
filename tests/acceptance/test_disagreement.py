@@ -1,5 +1,5 @@
 """Answers say when the sources disagree and name each source (Mainline story 4F8CE6B0).
-Each test checks a reply to prompt v5, as answer.py and score_answers.py do.
+Each test checks a reply to prompt v7, as answer.py and score_answers.py do.
 The passages are made up: they are not what these sources say.
 Run from the repo root: uv run python -m unittest discover -s tests"""
 import json
@@ -27,9 +27,9 @@ def side(position, *quotes):
     return {"position": position, "quotes": [{"quote": quote, "passage": passage} for quote, passage in quotes]}
 
 
-def ask(passages, version="v5", **reply):
+def ask(passages, version="v7", **reply):
     """(exit code, the answer as readers see it, its record) when the model gives this reply."""
-    if version == "v5":
+    if version == "v7":
         reply = {"conflict": "What to do.", **reply}
     code, _, record = verify(version, json.dumps(reply), *passages[0], *passages[1:])
     return code, record["rendered"], record

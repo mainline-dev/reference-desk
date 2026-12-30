@@ -53,15 +53,24 @@ is still the model's judgement.
 In a run of the dev questions, v4 reported a disagreement on 10 of 19
 ordinary questions whose passages agree. Prompt v5 also asks what the
 sides conflict on, and says that passages disagree only if a team could
-not follow both. It did so on 2 of the 19. It is the default, as 17 of
-29 dev answers passed with it, and 15 with v1.
+not follow both. It did so on 2 of the 19, and 17 of 29 dev answers
+passed with it, against 15 with v1.
+
+Prompts v6 and v7 also ask for a correction when the question assumes
+something the passages contradict. The correction comes first in the
+answer, and is flagged unless one of its own quotes checks. v6 corrected
+4 of the 19 ordinary questions. v7 corrects only a question that cannot
+be answered as it is asked, and corrected 1 of them. v7 is the default,
+as 18 of 29 dev answers passed with it. It has a cost: v6 and v7
+reported no disagreement on any dev question, and missed the one that v4
+and v5 found.
 
 This applies the AIS framework of Rashkin et al. (2023), under which
 output about the world "is to be verified against an independent,
 provided source", with a check a program can run.
 
 When the passages do not answer the question, the reply is "Not in the
-sources." (or, in v3 and v4, an empty list of quotes). As with unanswerable
+sources." (or, from v3 on, an empty list of quotes). As with unanswerable
 questions in SQuAD, a system must "determine when no answer is
 supported by the paragraph and abstain from answering" (Rajpurkar et
 al. 2018).
