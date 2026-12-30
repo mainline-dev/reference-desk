@@ -5,8 +5,7 @@ from the environment, which wins:
 
   REFDESK_API_KEY   required
   REFDESK_BASE_URL  default https://openrouter.ai/api/v1
-  REFDESK_MODEL     default deepseek/deepseek-chat-v3-0324: DeepSeek V3, a chat
-                    model, not a reasoning one
+  REFDESK_MODEL     default z-ai/glm-5.4: GLM 5.4, which reasons before it answers
   REFDESK_ZDR       default true: OpenRouter may route the request only to a
                     zero data retention provider. It can be false only when
                     the base URL is on your own network: this computer, a
@@ -25,7 +24,9 @@ from dotenv import load_dotenv
 from openai import APIConnectionError, APIStatusError, OpenAI
 
 DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
-DEFAULT_MODEL = "deepseek/deepseek-chat-v3-0324"
+DEFAULT_MODEL = "z-ai/glm-5.4"  # chosen on 2026-12-30, with prompt v10 (ADR 0002)
+MAX_TOKENS = 10_000  # our own rule: the most a reply can be, reasoning included. The longest useful
+                     # one on dev took about 3,500 to reason; one with no limit took 131,071 and said nothing
 TEMPERATURE = 0  # the same passages and question give the same answer, as near as the model allows
 TRUE, FALSE = {"true", "1", "yes", "on"}, {"false", "0", "no", "off"}
 OWN_NETWORK = [ipaddress.ip_network(n) for n in (
@@ -37,6 +38,10 @@ NO_ZDR_PROVIDER = re.compile(r"data policy|zero data retention|\bzdr\b|no endpoi
 
 class RequestFailed(SystemExit):
     """A request that got no reply. It stops the program with why, unless the caller can go on without."""
+
+
+class CutOff(RequestFailed):
+    """A reply that reached MAX_TOKENS. What there is of it is not used."""
 
 
 def host_of(url):
@@ -97,6 +102,7 @@ def chat(config, system, user):
         response = client.chat.completions.create(
             model=config["model"],
             temperature=TEMPERATURE,
+            max_tokens=MAX_TOKENS,
             messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
             extra_body={"provider": {"zdr": True}} if config["zdr"] else None,
         )
@@ -112,8 +118,9 @@ def chat(config, system, user):
         raise RequestFailed(f"The model request failed ({error.status_code}): {detail}")
     except APIConnectionError as error:
         raise RequestFailed(f"The model could not be reached: {error}")
+    if response.choices[0].finish_reason == "length":
+        raise CutOff(f"The model's answer was cut off at {MAX_TOKENS:,} tokens, so it is not used. Try again.")
     provider = (response.model_extra or {}).get("provider")
-    # The model is meant to answer without reasoning; this records whether it did.
     details = getattr(response.usage, "completion_tokens_details", None)
     reasoning = getattr(details, "reasoning_tokens", None)
     return response.choices[0].message.content or "", provider, reasoning

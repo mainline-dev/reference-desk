@@ -24,10 +24,10 @@ names, phone numbers and email addresses.
 Every request carries provider: {"zdr": true}, set by REFDESK_ZDR,
 which is true by default. If no zero data retention provider will
 serve the model, answer.py stops. It never sends the request again
-without the restriction. The default model, DeepSeek V3 0324, is a
-chat model, not a reasoning one, and SiliconFlow serves it with zero
-data retention. Each answer records whether zdr was on, the provider
-that served it and its reasoning tokens.
+without the restriction. The default model is GLM 5.4, which several
+providers serve with zero data retention. It replaced DeepSeek V3 0324
+on 30 December 2026 (ADR 0002). Each answer records whether zdr was on,
+the provider that served it and its reasoning tokens.
 
 ### Consequences
 

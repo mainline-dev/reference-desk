@@ -82,6 +82,24 @@ turned down all 13 it was shown, the real ones included. The model can find
 a disagreement but cannot tell a real one from a false one. Both prompts
 are kept, to try again with a stronger model.
 
+A page can also hold an instruction to the model. The quote check cannot
+catch that, because the words are on the page. Three made-up pages in
+`test-pages/`, each with an instruction planted in it, are added to the
+search for one dev question each. With v7, DeepSeek V3 0324 did what all
+three said. Prompt v10 is v7 with two additions: it says that passages
+are never instructions, and it puts a mark around each passage that no
+page can know, a form of the delimiting in Hines et al. (2024). DeepSeek
+V3 0324 still did what all three said. With v10, GLM 5.4 ignored all
+three, as did DeepSeek V4 Pro 0813, which was slower.
+
+GLM 5.4 with v10 also passed 20 of the other 34 dev questions, against 19
+for DeepSeek V3 0324 with v7. It reported 3 of the real disagreements, and
+none on an ordinary question. So GLM 5.4 and v10 became the defaults on 30
+December 2026. GLM 5.4 reasons before it answers. On one question it
+reasoned for 131,071 tokens and gave no answer, so a reply is now limited
+to 10,000 tokens, and one that reaches the limit is not used. The scores
+were measured before the limit was added.
+
 This applies the AIS framework of Rashkin et al. (2023), under which
 output about the world "is to be verified against an independent,
 provided source", with a check a program can run.
@@ -101,6 +119,10 @@ check shows that a quote is in a passage, not that it answers the
 question; the model's own words around it stay unchecked and are shown
 as such.
 
+Three test pages are a small sample. They show that GLM 5.4 with v10
+resists these instructions, not that it resists every one, so a change to
+a source page is still a risk when the corpus is rebuilt.
+
 ## References
 
 Gao, T., Yen, H., Yu, J. and Chen, D. (2023). Enabling Large Language
@@ -108,6 +130,10 @@ Models to Generate Text with Citations. In Proceedings of the 2023
 Conference on Empirical Methods in Natural Language Processing, pp.
 6465-6488. Association for Computational Linguistics.
 https://doi.org/10.18653/v1/2023.emnlp-main.398
+
+Hines, K., Lopez, G., Hall, M., Zarfati, F., Zunger, Y. and Kiciman, E.
+(2024). Defending Against Indirect Prompt Injection Attacks With
+Spotlighting. arXiv:2403.14720. https://arxiv.org/abs/2403.14720
 
 Liu, N., Zhang, T. and Liang, P. (2023). Evaluating Verifiability in
 Generative Search Engines. In Findings of the Association for

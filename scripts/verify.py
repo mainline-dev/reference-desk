@@ -238,10 +238,10 @@ def sentences(answer):
     return found
 
 
-STRUCTURED = {"v3", "v4", "v5", "v6", "v7", "v8", "v9"}  # prompt versions whose reply is JSON: quotes, a summary and any disagreement
-SIDED = {"v4", "v5", "v6", "v7", "v8", "v9"}  # those of them that give each side of a disagreement on its own
-CONFLICT = {"v5", "v6", "v7", "v8", "v9"}  # those of them that also say what the sides conflict on
-CORRECTS = {"v6", "v7", "v8", "v9"}  # those of them that correct what a question assumes
+STRUCTURED = {"v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10"}  # prompt versions whose reply is JSON: quotes, a summary and any disagreement
+SIDED = {"v4", "v5", "v6", "v7", "v8", "v9", "v10"}  # those of them that give each side of a disagreement on its own
+CONFLICT = {"v5", "v6", "v7", "v8", "v9", "v10"}  # those of them that also say what the sides conflict on
+CORRECTS = {"v6", "v7", "v8", "v9", "v10"}  # those of them that correct what a question assumes
 LOOKS = {"v8", "v9"}  # those of them that look for disagreements in a second request
 CHECKS = {"v9"}  # those of them that check a disagreement found, in a third
 
@@ -616,13 +616,14 @@ def settled_look(record, outcomes):
     return None if real is None else look if real else ([], "")
 
 
-def check(record):
+def check(record, more_chunks=(), more_units=()):
     """Work out whether every part of an answer is checked, unchecked or flagged, and add the
     counts, the quotes and quote coverage to its record. Prints nothing: returns what report()
-    needs to show it."""
+    needs to show it. The answer may also quote more_chunks, from more_units, which are not in
+    the corpus."""
     raw = CHUNKS.read_bytes()
-    chunks = {c["id"]: c for c in map(json.loads, raw.decode("utf-8").splitlines())}
-    units = {u["id"]: u for u in map(json.loads, UNITS.read_text(encoding="utf-8").splitlines())}
+    chunks = {c["id"]: c for c in [*map(json.loads, raw.decode("utf-8").splitlines()), *more_chunks]}
+    units = {u["id"]: u for u in [*map(json.loads, UNITS.read_text(encoding="utf-8").splitlines()), *more_units]}
     answer, version = record["answer"], record.get("prompt_version")
     outcomes = Outcomes(record["chunks"], chunks, units)
     structured = version in STRUCTURED

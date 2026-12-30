@@ -17,8 +17,9 @@ class ModelAPI:
     """Records every request, with the address it went to. Replies with the text given, or what a
     function of the request gives, or refuses with an error."""
 
-    def __init__(self, reply="", provider=None, refuses=None):
+    def __init__(self, reply="", provider=None, refuses=None, cuts_off=lambda request: False):
         self.reply, self.provider, self.refuses, self.requests = reply, provider, refuses, []
+        self.cuts_off = cuts_off  # whether a request's reply reaches the length limit
 
     def modules(self):
         """The modules llm.py imports, to put in sys.modules while it loads."""
@@ -35,6 +36,7 @@ class ModelAPI:
                 raise self.refuses
             reply = self.reply(request) if callable(self.reply) else self.reply
             message = types.SimpleNamespace(content=reply)
-            return types.SimpleNamespace(choices=[types.SimpleNamespace(message=message)], usage=None,
+            finish = "length" if self.cuts_off(request) else "stop"
+            return types.SimpleNamespace(choices=[types.SimpleNamespace(message=message, finish_reason=finish)], usage=None,
                                          model_extra={"provider": self.provider})
         return types.SimpleNamespace(chat=types.SimpleNamespace(completions=types.SimpleNamespace(create=create)))

@@ -146,6 +146,14 @@ class ScoreAnswers(unittest.TestCase):
             self.assertEqual((saved["model"], saved["prompt_version"], saved["provider"]),
                              ("a-model", "v1", "SiliconFlow"))
 
+    def test_an_answer_that_is_cut_off_fails_and_the_rest_are_still_scored(self):
+        self.api.cuts_off = lambda request: self.question_in(request) == "Daily or weekly?"
+        self.score()
+        _, answers = self.saved()
+        self.assertEqual(answers["d4"]["mark"], "failed")
+        self.assertIn("cut off", answers["d4"]["why"])
+        self.assertEqual((len(answers), answers["d1"]["mark"]), (4, "passed"))
+
     def test_a_question_whose_test_page_is_not_written_yet_is_not_asked(self):
         printed = self.score()
         self.assertNotIn("What to check?", [self.question_in(r) for r in self.api.requests])

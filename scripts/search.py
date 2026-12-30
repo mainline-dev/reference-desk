@@ -66,6 +66,18 @@ def load_units():
     return {u["id"]: u for u in map(json.loads, UNITS.read_text(encoding="utf-8").splitlines())}
 
 
+def add_page(index, unit):
+    """What load() returns, with one more page cut into chunks and embedded as the others were.
+    It is added in memory only: no file changes."""
+    chunks, vectors, manifest, model = index
+    added, _ = embed.chunk.chunk_unit(unit, lambda text: len(model.tokenizer(text)["input_ids"]))
+    if not added:
+        sys.exit(f"{unit['id']} has no text to search")
+    more = model.encode([c["embed_text"] for c in added], normalize_embeddings=True,
+                        convert_to_numpy=True, show_progress_bar=False)
+    return [*chunks, *added], np.vstack([vectors, more]), manifest, model
+
+
 def rankings(question, chunks, vectors, manifest, model):
     """Both lists for a question and their fusion.
 

@@ -23,6 +23,16 @@ def ask(api, **env):
         return llm.chat(llm.settings(), "rules", "question")
 
 
+class ReplyLength(unittest.TestCase):
+    def test_a_reply_that_reaches_the_limit_is_not_used(self):
+        """A reasoning model can spend the whole limit before it starts to answer."""
+        api = ModelAPI(reply="Half an ans", cuts_off=lambda request: True)
+        with self.assertRaises(SystemExit) as stopped:
+            ask(api)
+        self.assertIn("cut off at 10,000 tokens", str(stopped.exception))
+        self.assertEqual([r["max_tokens"] for r in api.requests], [10_000])
+
+
 class ZeroDataRetention(unittest.TestCase):
     def test_no_zero_retention_provider(self):
         api = ModelAPI(refuses=APIStatusError(404, "No endpoints found matching your data policy"))
