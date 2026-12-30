@@ -485,6 +485,25 @@ class Outcomes:
             for quote, n, result in side:
                 self.add_quote(quote, n, result)
 
+    def add_reply(self, reply, version):
+        """Every part of a structured reply, in the order readers see them."""
+        if reply.correction:
+            self.add_correction(*reply.correction)
+        for quote, n in reply.quotes:
+            self.add_quote(quote, n, self.find(quote, n))
+        if reply.sides:
+            self.add_sides(reply.sides, reply.conflict, version)
+        supported = self.counts["checked"] > 0
+        if reply.summary:
+            self.add_wording(reply.summary, supported, "a summary with no checked quote",
+                             "summary, model's wording", "Summary, model's wording: ")
+        if reply.disagreement and version in SIDED:
+            why = "a disagreement without its sides"
+            self.add_wording(reply.disagreement, False, why, lead=flagged(why))
+        elif reply.disagreement:
+            self.add_wording(reply.disagreement, supported, "a disagreement with no checked quote",
+                             "disagreement, model's wording", "Disagreement, model's wording: ")
+
 
 def check(record):
     """Work out whether every part of an answer is checked, unchecked or flagged, and add the
@@ -506,22 +525,7 @@ def check(record):
         coverage, rendered = 0.0, answer
     elif structured:
         # Verify each quote, then render the answer from what checked.
-        if parsed.correction:
-            outcomes.add_correction(*parsed.correction)
-        for quote, n in parsed.quotes:
-            outcomes.add_quote(quote, n, outcomes.find(quote, n))
-        if parsed.sides:
-            outcomes.add_sides(parsed.sides, parsed.conflict, version)
-        supported = outcomes.counts["checked"] > 0
-        if parsed.summary:
-            outcomes.add_wording(parsed.summary, supported, "a summary with no checked quote",
-                                 "summary, model's wording", "Summary, model's wording: ")
-        if parsed.disagreement and version in SIDED:
-            why = "a disagreement without its sides"
-            outcomes.add_wording(parsed.disagreement, False, why, lead=flagged(why))
-        elif parsed.disagreement:
-            outcomes.add_wording(parsed.disagreement, supported, "a disagreement with no checked quote",
-                                 "disagreement, model's wording", "Disagreement, model's wording: ")
+        outcomes.add_reply(parsed, version)
         rendered = render(outcomes.parts)
         # Coverage of the rendered answer's content: its quotes and the model's lines,
         # not the credits and the note on adapted text the renderer adds.
