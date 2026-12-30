@@ -385,6 +385,11 @@ def cited(part):
     return f'"{shown(part)}"' + (f" [c{part['passage']}]" if part["passage"] else "")
 
 
+def flagged(why):
+    """What goes before a flagged part of a structured answer."""
+    return f"Flagged ({why}): "
+
+
 def render(parts):
     """A structured answer as readers see it, from its checked parts: each checked quote with
     its credit, each flagged one with why, and the model's words after what they are."""
@@ -393,7 +398,7 @@ def render(parts):
         if "wording" in part:
             lines.append(part["lead"] + shown(part))
         elif part["outcome"] == "flagged":
-            lines.append(f"Flagged ({part['why']}): {cited(part)}")
+            lines.append(flagged(part["why"]) + cited(part))
         else:
             lines.append("\n  ".join([cited(part), *part["credit"]]))
     if any(part["outcome"] == "checked" for part in parts):
@@ -444,7 +449,7 @@ class Outcomes:
         if wording:
             supported, why = any(problem is None for *_, (_, _, problem) in found), "a correction with no checked quote"
             self.add_wording(wording, supported, why, "correction of the question, model's wording",
-                             ("" if supported else f"Flagged ({why}): ")
+                             ("" if supported else flagged(why))
                              + "The question assumes something the sources contradict, model's wording: ")
         for quote, n, result in found:
             self.add_quote(quote, n, result)
@@ -457,7 +462,7 @@ class Outcomes:
         if not why and version in CONFLICT and not conflict:
             why = "it does not say what the sides conflict on"
         only, names = name_sides(pages, self.units, load_sources())
-        who, lead = f"Pages of {only}" if only and not why else "The sources", f"Flagged ({why}): " if why else ""
+        who, lead = f"Pages of {only}" if only and not why else "The sources", flagged(why) if why else ""
         if conflict:
             self.add_wording(conflict, not why, why, "what the sides conflict on, model's wording",
                              f"{lead}{who} disagree, model's wording: ")
@@ -467,7 +472,7 @@ class Outcomes:
             if position:
                 unquoted = "a position with no checked quote"
                 self.add_wording(position, bool(name), unquoted, f"position of {name}, model's wording",
-                                 f"{name}, model's wording: " if name else f"Flagged ({unquoted}): ")
+                                 f"{name}, model's wording: " if name else flagged(unquoted))
             for quote, n, result in side:
                 self.add_quote(quote, n, result)
 
@@ -505,7 +510,7 @@ def check(record):
                                  "Summary, model's wording: ")
         if disagreement and version in SIDED:
             why = "a disagreement without its sides"
-            outcomes.add_wording(disagreement, False, why, lead=f"Flagged ({why}): ")
+            outcomes.add_wording(disagreement, False, why, lead=flagged(why))
         elif disagreement:
             outcomes.add_wording(disagreement, supported, "a disagreement with no checked quote",
                                  "disagreement, model's wording", "Disagreement, model's wording: ")
