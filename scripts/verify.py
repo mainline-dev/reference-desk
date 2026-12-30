@@ -301,6 +301,11 @@ def credit(chunk, units):
     return [f"{title}, {url}", f"{unit.get('licence', '?')}. {unit.get('attribution', '?')}"]
 
 
+def on_other_sides(n, sides):
+    """What the sides other than the one at n have between them. Each side is a set."""
+    return set().union(*sides[:n], *sides[n + 1:])
+
+
 def why_unbacked(positions, pages):
     """Why the sides of a disagreement do not hold up, or None if they do. pages is, for each
     side, the pages its checked quotes are from."""
@@ -311,7 +316,7 @@ def why_unbacked(positions, pages):
     if not all(pages):
         return "a side has no checked quote"
     for n, side in enumerate(pages):
-        if not side - set().union(*pages[:n], *pages[n + 1:]):
+        if not side - on_other_sides(n, pages):
             return "a side has no page of its own"
     return None
 
@@ -331,7 +336,7 @@ def name_sides(pages, units):
     only = every.pop() if len(every) == 1 else None
     names = []
     for n, side in enumerate(pages):
-        others = set().union(*sources[:n], *sources[n + 1:])
+        others = on_other_sides(n, sources)
         called = set()
         for page in side:
             title = units.get(page, {}).get("title", page)
