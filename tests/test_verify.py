@@ -156,5 +156,20 @@ class Coverage(unittest.TestCase):
         self.assertEqual(len(verifier.words("Work integrates to trunk daily.")), 5)
 
 
+class NameSides(unittest.TestCase):
+    UNITS = {"x/1": {"source": "x", "title": "One"}, "x/2": {"source": "x", "title": "Two"}, "y/1": {"source": "y"}}
+
+    def names(self, *pages):
+        return verifier.name_sides(list(pages), self.UNITS, {"x": {"name": "The X Guide"}})
+
+    def test_two_sources_are_named_by_source(self):
+        self.assertEqual(self.names({"x/1"}, {"y/1"}), (None, ["The X Guide", "y"]))
+
+    def test_two_pages_of_one_source_are_named_by_page(self):
+        self.assertEqual(self.names({"x/1"}, {"x/2"}), ("The X Guide", ["One", "Two"]))
+
+    def test_a_side_with_no_checked_quote_has_no_name(self):
+        self.assertEqual(self.names({"x/1"}, set()), ("The X Guide", ["The X Guide", ""]))
+
 if __name__ == "__main__":
     unittest.main()

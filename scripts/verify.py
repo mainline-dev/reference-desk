@@ -321,11 +321,15 @@ def why_unbacked(positions, pages):
     return None
 
 
-def name_sides(pages, units):
+def load_sources():
+    """{source: its entry in sources.toml}, which has the name answers call it."""
+    return tomllib.loads(SOURCES.read_text(encoding="utf-8"))
+
+
+def name_sides(pages, units, config):
     """(the source all the sides are from, or None if there are more, and what to call each
     side). A side is called by its sources. Where another side has the same source, its pages
-    are named too, or alone if there is only one source."""
-    config = tomllib.loads(SOURCES.read_text(encoding="utf-8"))
+    are named too, or alone if there is only one source. config is what load_sources() returns."""
 
     def source(page):
         key = units.get(page, {}).get("source") or page.split("/")[0]
@@ -421,7 +425,7 @@ def check(record):
         why = why_unbacked([position for position, _ in sides], pages)
         if not why and version in CONFLICT and not conflict:
             why = "it does not say what the sides conflict on"
-        only, names = name_sides(pages, units)
+        only, names = name_sides(pages, units, load_sources())
         who, lead = f"Pages of {only}" if only and not why else "The sources", f"Flagged ({why}): " if why else ""
         if conflict:
             add_wording(conflict, not why, why, "what the sides conflict on, model's wording",
