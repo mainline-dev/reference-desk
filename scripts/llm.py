@@ -35,14 +35,21 @@ OWN_NETWORK = [ipaddress.ip_network(n) for n in (
 NO_ZDR_PROVIDER = re.compile(r"data policy|zero data retention|\bzdr\b|no endpoints", re.I)
 
 
+def host_of(url):
+    """The host name or address in a URL, or "" if there is none or the URL is malformed."""
+    try:
+        return (urlsplit(url).hostname or "").rstrip(".")
+    except ValueError:
+        return ""
+
+
 def on_own_network(url):
     """Whether a base URL names this computer or another on the private network. Goes by the
     address as written and looks no name up, so any other host name counts as hosted."""
-    host = ""
+    host = host_of(url)
     try:
-        host = (urlsplit(url).hostname or "").rstrip(".")
         address = ipaddress.ip_address(host)
-    except ValueError:  # a name, or not a URL
+    except ValueError:  # a name, not an address
         return host == "localhost" or host.endswith(".local")
     return any(address in network for network in OWN_NETWORK)
 
