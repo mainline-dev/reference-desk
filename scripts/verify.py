@@ -301,13 +301,13 @@ def check(record):
         lines, content = [], []
         for quote, n in quotes:
             result = chunk, _, problem = find(quote, n, ids, chunks)
-            quote = add_quote(quote, n, result)
+            shown = add_quote(quote, n, result)
             cite = f" [c{n}]" if n else ""
             if problem:
-                lines.append(f'Flagged ({problem}): "{quote}"{cite}')
+                lines.append(f'Flagged ({problem}): "{shown}"{cite}')
             else:
-                lines.append(f'"{quote}"{cite}\n  {source(chunk)[1]}, {source(chunk)[2]}')
-            content.append(quote)
+                lines.append(f'"{shown}"{cite}\n  {source(chunk)[1]}, {source(chunk)[2]}')
+            content.append(shown)
         supported = counts["checked"] > 0
         for name, text in (("summary", summary), ("disagreement", disagreement)):
             if text:
