@@ -19,9 +19,11 @@ part of the answer gets one of three outcomes:
 With prompt v3 the reply is JSON: quotes, each with its passage, and an
 optional summary and disagreement in the model's own words. Each quote is
 checked the same way, and the answer is rendered from the result: checked
-quotes with their source's title and URL, failed quotes marked flagged, and the
-summary and disagreement labelled as the model's wording. An empty quotes list
-means "Not in the sources.".
+quotes with their source's title, URL, licence and attribution, failed quotes
+marked flagged, and the summary and disagreement labelled as the model's
+wording. An empty quotes list means "Not in the sources.".
+
+An answer with a checked quote also says that its text was adapted for search.
 
 Quote coverage is the share of the answer's words that are inside checked
 quotes (for v3, of the rendered answer's quotes, summary and disagreement). The outcome counts, the coverage and every quote (with, when checked,
@@ -41,6 +43,7 @@ CHUNKS = Path("corpus/chunks.jsonl")
 UNITS = Path("corpus/units.jsonl")
 ANSWERS = Path("corpus/answers")
 NOT_IN_SOURCES = "Not in the sources."
+ADAPTED = "The quotes are from text that was adapted for search: see SOURCES.md."
 
 # A quote in straight or curly double quotes, and the [cN] straight after it, if any.
 QUOTE = re.compile(r'["“](?P<quote>[^"“”]+)["”](?:\s*\[c(?P<n>\d+)\])?')
@@ -255,10 +258,12 @@ def check(record):
     ids, answer, version = record["chunks"], record["answer"], record.get("prompt_version")
     counts, saved, parts, covered = {"checked": 0, "unchecked": 0, "flagged": 0}, [], [], 0
 
-    def source(chunk):
-        """The unit a chunk is from, its title and its URL."""
+    def credit(chunk):
+        """The lines that credit the page a chunk is from: its title and a link to the
+        original, then its licence and attribution."""
         unit = units.get(chunk["unit_id"], {})
-        return unit, unit.get("title", chunk["heading_path"][0]), unit.get("url") or unit.get("path", chunk["unit_id"])
+        title, url = unit.get("title", chunk["heading_path"][0]), unit.get("url") or unit.get("path", chunk["unit_id"])
+        return [f"{title}, {url}", f"{unit.get('licence', '?')}. {unit.get('attribution', '?')}"]
 
     def add_quote(quote, n, result):
         """Record one quote's outcome, given find()'s result. Returns the quote as shown."""
@@ -277,7 +282,7 @@ def check(record):
                 outcome["source_text"] = shown
         counts[outcome["outcome"]] += 1
         saved.append(outcome)
-        parts.append({**outcome, "source": None if problem else source(chunk)})
+        parts.append({**outcome, "credit": None if problem else credit(chunk)})
         return outcome.get("source_text", quote)
 
     def add_wording(text, supported, why, label="model's wording, not from a source"):
@@ -306,7 +311,7 @@ def check(record):
             if problem:
                 lines.append(f'Flagged ({problem}): "{shown}"{cite}')
             else:
-                lines.append(f'"{shown}"{cite}\n  {source(chunk)[1]}, {source(chunk)[2]}')
+                lines.append("\n  ".join([f'"{shown}"{cite}', *credit(chunk)]))
             content.append(shown)
         supported = counts["checked"] > 0
         for name, text in (("summary", summary), ("disagreement", disagreement)):
@@ -314,9 +319,11 @@ def check(record):
                 add_wording(text, supported, f"a {name} with no checked quote", f"{name}, model's wording")
                 lines.append(f"{name.capitalize()}, model's wording: {text}")
                 content.append(text)
+        if supported:
+            lines.append(ADAPTED)
         rendered = "\n\n".join(lines)
         # Coverage of the rendered answer's content: its quotes and the model's lines,
-        # not the source titles and URLs the renderer adds.
+        # not the credits and the note on adapted text the renderer adds.
         total = len(words(" ".join(content)))
         coverage = round(covered / total, 3) if total else None
     else:
@@ -356,13 +363,13 @@ def report(record, found):
         if part["outcome"] == "flagged":
             print(f"           {part['why']}")
         else:
-            unit, title, url = part["source"]
-            print(f"           {title}, {url}\n"
-                  f"           {unit.get('licence', '?')}. {unit.get('attribution', '?')}\n"
-                  f"           {part['chunk']} text[{part['start']}:{part['end']}]")
-    if found["from_json"]:
-        print(f"\nRendered answer:\n\n{record['rendered']}")
+            for line in [*part["credit"], f"{part['chunk']} text[{part['start']}:{part['end']}]"]:
+                print(f"           {line}")
     counts, coverage = record["claims"], record["quote_coverage"]
+    if found["from_json"]:
+        print(f"\nRendered answer:\n\n{record['rendered']}")  # says itself that the text was adapted
+    elif counts["checked"]:
+        print(f"\n{ADAPTED}")
     if coverage is not None:
         print(f"\n{counts['checked']} checked, {counts['unchecked']} unchecked, {counts['flagged']} flagged. "
               f"Quote coverage {coverage:.0%} ({found['covered']} of {found['total']} words in checked quotes)")
