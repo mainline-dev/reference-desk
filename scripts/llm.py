@@ -47,24 +47,29 @@ def on_own_network(url):
     return any(address in network for network in OWN_NETWORK)
 
 
+def zero_data_retention(base_url):
+    """Whether zero data retention is on, from REFDESK_ZDR. Stops if it is off for a hosted model."""
+    zdr = os.environ.get("REFDESK_ZDR", "true").strip().lower()
+    if zdr not in TRUE | FALSE:
+        sys.exit(f"REFDESK_ZDR is {zdr!r}: use true or false.")
+    if zdr in FALSE and not on_own_network(base_url):
+        sys.exit(f"REFDESK_ZDR is false and REFDESK_BASE_URL is {base_url}: zero data retention can be off only for "
+                 "a model on your own network (this computer, a private network address or a .local name).\n"
+                 "Stopped. Nothing was sent. Set REFDESK_ZDR=true to use a hosted model.")
+    return zdr in TRUE
+
+
 def settings():
     load_dotenv()  # finds .env from the script's folder upwards; does not override the environment
     key = os.environ.get("REFDESK_API_KEY", "").strip()
     if not key:
         sys.exit("REFDESK_API_KEY is not set. Copy .env.example to .env and add your key.")
-    zdr = os.environ.get("REFDESK_ZDR", "true").strip().lower()
-    if zdr not in TRUE | FALSE:
-        sys.exit(f"REFDESK_ZDR is {zdr!r}: use true or false.")
     base_url = os.environ.get("REFDESK_BASE_URL", "").strip() or DEFAULT_BASE_URL
-    if zdr in FALSE and not on_own_network(base_url):
-        sys.exit(f"REFDESK_ZDR is false and REFDESK_BASE_URL is {base_url}: zero data retention can be off only for "
-                 "a model on your own network (this computer, a private network address or a .local name).\n"
-                 "Stopped. Nothing was sent. Set REFDESK_ZDR=true to use a hosted model.")
     return {
         "base_url": base_url,
         "model": os.environ.get("REFDESK_MODEL", "").strip() or DEFAULT_MODEL,
         "api_key": key,
-        "zdr": zdr in TRUE,
+        "zdr": zero_data_retention(base_url),
     }
 
 
