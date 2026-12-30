@@ -248,6 +248,32 @@ def says_not_in_sources(answer, version):
     return flat(answer) == NOT_IN_SOURCES or bool(parsed and not any(parsed))
 
 
+def shown(part):
+    """The text of one part of a checked answer: the model's words, or a quote as its source has it."""
+    return part["wording"] if "wording" in part else part.get("source_text", part["quote"])
+
+
+def cited(part):
+    """A quote in quote marks, with its passage number if it has one."""
+    return f'"{shown(part)}"' + (f" [c{part['passage']}]" if part["passage"] else "")
+
+
+def render(parts):
+    """A structured answer as readers see it, from its checked parts: each checked quote with
+    its credit, each flagged one with why, then the model's summary and disagreement."""
+    lines = []
+    for part in parts:
+        if "wording" in part:
+            lines.append(f"{part['name'].capitalize()}, model's wording: {shown(part)}")
+        elif part["outcome"] == "flagged":
+            lines.append(f"Flagged ({part['why']}): {cited(part)}")
+        else:
+            lines.append("\n  ".join([cited(part), *part["credit"]]))
+    if any(part["outcome"] == "checked" for part in parts):
+        lines.append(ADAPTED)
+    return "\n\n".join(lines)
+
+
 def check(record):
     """Work out whether every part of an answer is checked, unchecked or flagged, and add the
     counts, the quotes and quote coverage to its record. Prints nothing: returns what report()
@@ -266,7 +292,7 @@ def check(record):
         return [f"{title}, {url}", f"{unit.get('licence', '?')}. {unit.get('attribution', '?')}"]
 
     def add_quote(quote, n, result):
-        """Record one quote's outcome, given find()'s result. Returns the quote as shown."""
+        """Record one quote's outcome, given find()'s result."""
         nonlocal covered
         chunk, span, problem = result
         if problem:
@@ -277,19 +303,19 @@ def check(record):
             outcome = {"quote": quote, "passage": n, "outcome": "checked", "chunk": chunk["id"],
                        "start": span[0], "end": span[1],
                        "unit_start": chunk["start"] + span[0], "unit_end": chunk["start"] + span[1]}
-            shown = as_in_source(quote, chunk["text"][slice(*span)])
-            if shown != quote:
-                outcome["source_text"] = shown
+            source_text = as_in_source(quote, chunk["text"][slice(*span)])
+            if source_text != quote:
+                outcome["source_text"] = source_text
         counts[outcome["outcome"]] += 1
         saved.append(outcome)
         parts.append({**outcome, "credit": None if problem else credit(chunk)})
-        return outcome.get("source_text", quote)
 
-    def add_wording(text, supported, why, label="model's wording, not from a source"):
-        """The model's own words: unchecked beside a checked quote, flagged without one."""
+    def add_wording(text, supported, why, label="model's wording, not from a source", name=None):
+        """The model's own words: unchecked beside a checked quote, flagged without one. name
+        says what they are in a structured answer: its summary or its disagreement."""
         outcome = "unchecked" if supported else "flagged"
         counts[outcome] += 1
-        parts.append({"wording": text, "outcome": outcome, "why": label if supported else why})
+        parts.append({"wording": text, "outcome": outcome, "why": label if supported else why, "name": name})
 
     structured = version in STRUCTURED
     parsed = parse_structured(answer) if structured else None
@@ -303,28 +329,16 @@ def check(record):
     elif structured:
         # Prompt v3: verify each quote, then render the answer from what checked.
         quotes, summary, disagreement = parsed
-        lines, content = [], []
         for quote, n in quotes:
-            result = chunk, _, problem = find(quote, n, ids, chunks)
-            shown = add_quote(quote, n, result)
-            cite = f" [c{n}]" if n else ""
-            if problem:
-                lines.append(f'Flagged ({problem}): "{shown}"{cite}')
-            else:
-                lines.append("\n  ".join([f'"{shown}"{cite}', *credit(chunk)]))
-            content.append(shown)
-        supported = counts["checked"] > 0
+            add_quote(quote, n, find(quote, n, ids, chunks))
         for name, text in (("summary", summary), ("disagreement", disagreement)):
             if text:
-                add_wording(text, supported, f"a {name} with no checked quote", f"{name}, model's wording")
-                lines.append(f"{name.capitalize()}, model's wording: {text}")
-                content.append(text)
-        if supported:
-            lines.append(ADAPTED)
-        rendered = "\n\n".join(lines)
+                add_wording(text, counts["checked"] > 0, f"a {name} with no checked quote",
+                            f"{name}, model's wording", name)
+        rendered = render(parts)
         # Coverage of the rendered answer's content: its quotes and the model's lines,
         # not the credits and the note on adapted text the renderer adds.
-        total = len(words(" ".join(content)))
+        total = len(words(" ".join(map(shown, parts))))
         coverage = round(covered / total, 3) if total else None
     else:
         for quotes, wording in sentences(answer):
@@ -358,8 +372,7 @@ def report(record, found):
             why = f"\n           {part['why']}" if part["why"] else ""
             print(f"{dim}{outcome}{part['wording']}{why}{plain}")
             continue
-        cite = f" [c{part['passage']}]" if part["passage"] else ""
-        print(f'{outcome}"{part.get("source_text", part["quote"])}"{cite}')
+        print(f"{outcome}{cited(part)}")
         if part["outcome"] == "flagged":
             print(f"           {part['why']}")
         else:
