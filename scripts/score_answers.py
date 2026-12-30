@@ -29,9 +29,7 @@ Usage (from the repo root):
 --judge judges an answer in the latest saved run.
 """
 import argparse
-import contextlib
 import hashlib
-import io
 import json
 import sys
 from datetime import datetime, timezone
@@ -85,8 +83,7 @@ def load_judgements():
 def ask(question, version, config, index, units):
     """The model's answer to a question, with each quote checked and the page it is from."""
     record, _ = answering.ask(question["question"], version, config, index, units)
-    with contextlib.redirect_stdout(io.StringIO()):  # its report is for one answer, not for thirty
-        verify.check(record)
+    verify.check(record)
     pages = {chunk["id"]: chunk["unit_id"] for chunk in index[0]}
     for quote in record["quotes"]:
         quote["page"] = pages.get(quote.get("chunk"))

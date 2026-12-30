@@ -184,67 +184,58 @@ def says_not_in_sources(answer, version):
 
 
 def check(record):
-    """Print every part of an answer as checked, unchecked or flagged, add the counts, the
-    quotes and quote coverage to its record, and return 1 if anything is flagged."""
+    """Work out whether every part of an answer is checked, unchecked or flagged, and add the
+    counts, the quotes and quote coverage to its record. Prints nothing: returns what report()
+    needs to show it."""
     raw = CHUNKS.read_bytes()
-    if record.get("chunks_sha256") and record["chunks_sha256"] != hashlib.sha256(raw).hexdigest():
-        print(f"warning: {CHUNKS} has changed since this answer; checking against the current text\n")
     chunks = {c["id"]: c for c in map(json.loads, raw.decode("utf-8").splitlines())}
     units = {u["id"]: u for u in map(json.loads, UNITS.read_text(encoding="utf-8").splitlines())}
-    ids, answer = record["chunks"], record["answer"]
-    counts, saved, covered = {"checked": 0, "unchecked": 0, "flagged": 0}, [], [0]
+    ids, answer, version = record["chunks"], record["answer"], record.get("prompt_version")
+    counts, saved, parts, covered = {"checked": 0, "unchecked": 0, "flagged": 0}, [], [], 0
 
     def source(chunk):
+        """The unit a chunk is from, its title and its URL."""
         unit = units.get(chunk["unit_id"], {})
         return unit, unit.get("title", chunk["heading_path"][0]), unit.get("url") or unit.get("path", chunk["unit_id"])
 
-    def quote_outcome(quote, n, result):
-        """Print and record one quote, given find()'s result. Returns its chunk and
-        why it failed, or None."""
+    def add_quote(quote, n, result):
+        """Record one quote's outcome, given find()'s result."""
+        nonlocal covered
         chunk, span, problem = result
-        cite = f" [c{n}]" if n else ""
         if problem:
-            counts["flagged"] += 1
-            saved.append({"quote": quote, "passage": n, "outcome": "flagged", "why": problem})
-            print(f'flagged    "{quote}"{cite}\n           {problem}')
-            return chunk, problem
-        counts["checked"] += 1
-        covered[0] += len(words(quote))
-        # The exact slice of the chunk's text, and of its unit's (chunk start + offset).
-        saved.append({"quote": quote, "passage": n, "outcome": "checked", "chunk": chunk["id"],
-                      "start": span[0], "end": span[1],
-                      "unit_start": chunk["start"] + span[0], "unit_end": chunk["start"] + span[1]})
-        unit, title, url = source(chunk)
-        print(f'checked    "{quote}"{cite}\n           {title}, {url}\n'
-              f"           {unit.get('licence', '?')}. {unit.get('attribution', '?')}\n"
-              f"           {chunk['id']} text[{span[0]}:{span[1]}]")
-        return chunk, None
-
-    def wording_outcome(text, supported, why, label="model's wording, not from a source"):
-        """The model's own words: unchecked beside a checked quote, flagged without one."""
-        if supported:
-            counts["unchecked"] += 1
-            print(f"{DIM}unchecked  {text}\n           {label}{PLAIN}")
+            outcome = {"quote": quote, "passage": n, "outcome": "flagged", "why": problem}
         else:
-            counts["flagged"] += 1
-            print(f"flagged    {text}\n           {why}")
+            covered += len(words(quote))
+            # The exact slice of the chunk's text, and of its unit's (chunk start + offset).
+            outcome = {"quote": quote, "passage": n, "outcome": "checked", "chunk": chunk["id"],
+                       "start": span[0], "end": span[1],
+                       "unit_start": chunk["start"] + span[0], "unit_end": chunk["start"] + span[1]}
+        counts[outcome["outcome"]] += 1
+        saved.append(outcome)
+        parts.append({**outcome, "source": None if problem else source(chunk)})
 
-    structured = record.get("prompt_version") in STRUCTURED
+    def add_wording(text, supported, why, label="model's wording, not from a source"):
+        """The model's own words: unchecked beside a checked quote, flagged without one."""
+        outcome = "unchecked" if supported else "flagged"
+        counts[outcome] += 1
+        parts.append({"wording": text, "outcome": outcome, "why": label if supported else why})
+
+    structured = version in STRUCTURED
     parsed = parse_structured(answer) if structured else None
-    rendered, total = None, 0
-    if says_not_in_sources(answer, record.get("prompt_version")):
-        print(f'No claims: the answer is "{NOT_IN_SOURCES}"')
-        coverage, rendered = None, NOT_IN_SOURCES if structured else None
+    no_claims = says_not_in_sources(answer, version)
+    rendered, coverage, total = None, None, 0
+    if no_claims:
+        rendered = NOT_IN_SOURCES if structured else None
     elif structured and parsed is None:
-        counts["flagged"] += 1
-        print(f"flagged    the reply is not the JSON prompt {record['prompt_version']} asks for")
+        add_wording(f"the reply is not the JSON prompt {version} asks for", False, "")
         coverage, rendered = 0.0, answer
     elif structured:
         # Prompt v3: verify each quote, then render the answer from what checked.
         quotes, summary, disagreement = parsed
         lines, content = [], []
         for quote, n in quotes:
-            chunk, problem = quote_outcome(quote, n, find(quote, n, ids, chunks))
+            result = chunk, _, problem = find(quote, n, ids, chunks)
+            add_quote(quote, n, result)
             cite = f" [c{n}]" if n else ""
             if problem:
                 lines.append(f'Flagged ({problem}): "{quote}"{cite}')
@@ -254,33 +245,61 @@ def check(record):
         supported = counts["checked"] > 0
         for name, text in (("summary", summary), ("disagreement", disagreement)):
             if text:
-                wording_outcome(text, supported, f"a {name} with no checked quote", f"{name}, model's wording")
+                add_wording(text, supported, f"a {name} with no checked quote", f"{name}, model's wording")
                 lines.append(f"{name.capitalize()}, model's wording: {text}")
                 content.append(text)
         rendered = "\n\n".join(lines)
         # Coverage of the rendered answer's content: its quotes and the model's lines,
         # not the source titles and URLs the renderer adds.
         total = len(words(" ".join(content)))
-        coverage = round(covered[0] / total, 3) if total else None
-        print(f"\nRendered answer:\n\n{rendered}")
+        coverage = round(covered / total, 3) if total else None
     else:
         for quotes, wording in sentences(answer):
             found = [find(quote, n, ids, chunks) for quote, n in quotes]
             if wording:
                 why = "the sentence quotes nothing" if not quotes else "its quote does not check"
-                wording_outcome(wording, any(problem is None for *_, problem in found), why)
+                add_wording(wording, any(problem is None for *_, problem in found), why)
             for (quote, n), result in zip(quotes, found):
-                quote_outcome(quote, n, result)
+                add_quote(quote, n, result)
         total = len(words(answer))
-        coverage = round(covered[0] / total, 3) if total else None
-    if coverage is not None:
-        print(f"\n{counts['checked']} checked, {counts['unchecked']} unchecked, {counts['flagged']} flagged. "
-              f"Quote coverage {coverage:.0%} ({covered[0]} of {total} words in checked quotes)")
+        coverage = round(covered / total, 3) if total else None
 
     record["claims"], record["quote_coverage"], record["quotes"] = counts, coverage, saved
     if rendered is not None:
         record["rendered"] = rendered
-    return 1 if counts["flagged"] else 0
+    stale = record.get("chunks_sha256") and record["chunks_sha256"] != hashlib.sha256(raw).hexdigest()
+    return {"parts": parts, "no_claims": no_claims, "stale": bool(stale), "covered": covered, "total": total,
+            "from_json": parsed is not None and not no_claims}
+
+
+def report(record, found):
+    """Print a checked answer part by part, given its record and what check() returned."""
+    if found["stale"]:
+        print(f"warning: {CHUNKS} has changed since this answer; checking against the current text\n")
+    if found["no_claims"]:
+        print(f'No claims: the answer is "{NOT_IN_SOURCES}"')
+    for part in found["parts"]:
+        outcome = f"{part['outcome']:<11}"
+        if "wording" in part:
+            dim, plain = (DIM, PLAIN) if part["outcome"] == "unchecked" else ("", "")
+            why = f"\n           {part['why']}" if part["why"] else ""
+            print(f"{dim}{outcome}{part['wording']}{why}{plain}")
+            continue
+        cite = f" [c{part['passage']}]" if part["passage"] else ""
+        print(f'{outcome}"{part["quote"]}"{cite}')
+        if part["outcome"] == "flagged":
+            print(f"           {part['why']}")
+        else:
+            unit, title, url = part["source"]
+            print(f"           {title}, {url}\n"
+                  f"           {unit.get('licence', '?')}. {unit.get('attribution', '?')}\n"
+                  f"           {part['chunk']} text[{part['start']}:{part['end']}]")
+    if found["from_json"]:
+        print(f"\nRendered answer:\n\n{record['rendered']}")
+    counts, coverage = record["claims"], record["quote_coverage"]
+    if coverage is not None:
+        print(f"\n{counts['checked']} checked, {counts['unchecked']} unchecked, {counts['flagged']} flagged. "
+              f"Quote coverage {coverage:.0%} ({found['covered']} of {found['total']} words in checked quotes)")
 
 
 def verify(path):
@@ -288,9 +307,9 @@ def verify(path):
     path = Path(path)
     record = json.loads(path.read_text(encoding="utf-8"))
     print(f"Verifying {path}")
-    flagged = check(record)
+    report(record, check(record))
     path.write_text(json.dumps(record, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    return flagged
+    return 1 if record["claims"]["flagged"] else 0
 
 
 def main():
