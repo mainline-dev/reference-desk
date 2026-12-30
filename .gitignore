@@ -7,6 +7,10 @@ wheels/
 *.egg-info
 corpus/
 
+# Test runs: the JUnit report the suite writes, and pytest's cache
+tmp/
+.pytest_cache/
+
 # Virtual environments
 .venv
 
