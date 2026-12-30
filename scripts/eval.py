@@ -150,6 +150,18 @@ def git(*args):
     return subprocess.run(["git", *args], capture_output=True, text=True).stdout.strip()
 
 
+def run_details(stamp, splits, raw):
+    """What every saved run says of itself: when it ran, on which commit and which questions
+    (raw is eval.jsonl's bytes), and whether the holdout was scored."""
+    return {
+        "created": stamp.isoformat(timespec="seconds"),
+        "holdout_scored": "holdout" in splits,
+        "git_commit": git("rev-parse", "HEAD"),
+        "git_dirty": bool(git("status", "--porcelain", "--untracked-files=no")),
+        "eval_sha256": hashlib.sha256(raw).hexdigest(),
+    }
+
+
 def table(title, groups):
     """groups: [(label, rows)]. One line per label and way of searching."""
     print(f"\n{title}")
@@ -231,12 +243,8 @@ def main():
 
     stamp = datetime.now(timezone.utc)
     run = {
-        "created": stamp.isoformat(timespec="seconds"),
+        **run_details(stamp, splits, raw),
         "variant": args.variant or "default",
-        "holdout_scored": "holdout" in splits,
-        "git_commit": git("rev-parse", "HEAD"),
-        "git_dirty": bool(git("status", "--porcelain", "--untracked-files=no")),
-        "eval_sha256": hashlib.sha256(raw).hexdigest(),
         "chunks_sha256": manifest["chunks_sha256"],
         "model": manifest["model"],
         "model_revision": manifest["model_revision"],

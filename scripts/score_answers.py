@@ -164,11 +164,7 @@ def score(version, splits):
 
     stamp = datetime.now(timezone.utc)
     result = {
-        "created": stamp.isoformat(timespec="seconds"),
-        "holdout_scored": "holdout" in splits,
-        "git_commit": retrieval.git("rev-parse", "HEAD"),
-        "git_dirty": bool(retrieval.git("status", "--porcelain", "--untracked-files=no")),
-        "eval_sha256": hashlib.sha256(raw).hexdigest(),
+        **retrieval.run_details(stamp, splits, raw),
         "model": config["model"],
         "prompt_version": version,
         "not_asked": pending,
