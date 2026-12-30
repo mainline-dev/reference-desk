@@ -204,5 +204,26 @@ class Headings(unittest.TestCase):
         self.assertFalse(self.accepted(self.RULE, passage=2))
 
 
+class SavedQuotes(unittest.TestCase):
+    """What an answer's record keeps of a checked quote."""
+    CHUNK = {"id": "logs#1", "unit_id": "logs", "start": 100, "text": "Apps write **events** to stdout.",
+             "heading_path": ["XI. Logs", "1. Logs are a stream."]}
+
+    def saved(self, quote):
+        outcomes = verifier.Outcomes(["logs#1"], {"logs#1": self.CHUNK}, {})
+        outcomes.add_quote(quote, 1, outcomes.find(quote, 1))
+        return outcomes.quotes
+
+    def test_a_quote_from_the_text_keeps_its_place_in_the_chunk_and_the_page(self):
+        self.assertEqual(self.saved("write events to stdout."), [
+            {"quote": "write events to stdout.", "passage": 1, "outcome": "checked", "chunk": "logs#1", "start": 5,
+             "end": 32, "unit_start": 105, "unit_end": 132, "source_text": "write **events** to stdout."}])
+
+    def test_a_quote_from_a_heading_keeps_the_heading(self):
+        self.assertEqual(self.saved("Logs are a stream"), [
+            {"quote": "Logs are a stream", "passage": 1, "outcome": "checked", "chunk": "logs#1",
+             "heading": "Logs are a stream."}])
+
+
 if __name__ == "__main__":
     unittest.main()
