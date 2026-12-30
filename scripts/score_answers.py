@@ -95,6 +95,13 @@ def not_written_yet(question):
     return bool(question["expected"]) and not any("unit_id" in e for e in question["expected"])
 
 
+def choose(questions, splits):
+    """(the questions to ask, the ids of those not written yet), from these splits only: the
+    holdout is in neither unless it is one of them."""
+    chosen = [q for q in questions if q["split"] in splits]
+    return [q for q in chosen if not not_written_yet(q)], [q["id"] for q in chosen if not_written_yet(q)]
+
+
 def count(answers):
     return {m: sum(a["mark"] == m for a in answers) for m in MARKS}
 
@@ -143,9 +150,7 @@ def score(version, splits):
     """Ask, check and mark every question in these splits, and save the run."""
     config = llm.settings()  # before the search, so a missing key stops it straight away
     raw = retrieval.EVAL.read_bytes()
-    questions = [q for q in map(json.loads, filter(None, raw.decode("utf-8").splitlines())) if q["split"] in splits]
-    pending = [q["id"] for q in questions if not_written_yet(q)]
-    questions = [q for q in questions if q["id"] not in pending]
+    questions, pending = choose(map(json.loads, filter(None, raw.decode("utf-8").splitlines())), splits)
     index, units, judgements = search.load(), search.load_units(), load_judgements()
     answers = []
     for n, q in enumerate(questions, 1):
