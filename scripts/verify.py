@@ -50,6 +50,7 @@ import re
 import sys
 import tomllib
 from pathlib import Path
+from typing import NamedTuple
 
 CHUNKS = Path("corpus/chunks.jsonl")
 UNITS = Path("corpus/units.jsonl")
@@ -282,17 +283,26 @@ def parse_structured(answer):
     return None if quotes is None else (quotes, text_of(data, "summary"), text_of(data, "disagreement"))
 
 
+class Reply(NamedTuple):
+    """What a structured reply says. A part it leaves out, or that its prompt version does not
+    ask for, is empty."""
+    quotes: list  # [(quote, passage number or None)]
+    summary: str
+    disagreement: str
+    sides: list  # [(position, quotes)]
+    conflict: str  # what the sides conflict on: "" with no sides
+    correction: tuple  # (wording, quotes)
+
+
 def parse_reply(answer, version):
-    """(quotes, summary, disagreement, sides, conflict, correction) from a reply to this structured
-    version, or None if it is not the JSON it asks for. sides and correction are empty for a
-    version that does not ask for them. conflict is what the sides conflict on, and "" with no
-    sides."""
+    """The Reply in an answer to this structured version, or None if it is not the JSON it asks for."""
     parsed, data = parse_structured(answer), parse_json(answer)
     sides = parse_sides(data.get("sides")) if parsed and version in SIDED else []
     correction = parse_correction(data.get("correction")) if parsed and version in CORRECTS else ()
     if parsed is None or sides is None or correction is None:
         return None
-    return *parsed, sides, text_of(data, "conflict") if sides and version in CONFLICT else "", correction
+    conflict = text_of(data, "conflict") if sides and version in CONFLICT else ""
+    return Reply(*parsed, sides=sides, conflict=conflict, correction=correction)
 
 
 def find(quote, n, ids, chunks):
@@ -496,22 +506,21 @@ def check(record):
         coverage, rendered = 0.0, answer
     elif structured:
         # Verify each quote, then render the answer from what checked.
-        quotes, summary, disagreement, sides, conflict, correction = parsed
-        if correction:
-            outcomes.add_correction(*correction)
-        for quote, n in quotes:
+        if parsed.correction:
+            outcomes.add_correction(*parsed.correction)
+        for quote, n in parsed.quotes:
             outcomes.add_quote(quote, n, outcomes.find(quote, n))
-        if sides:
-            outcomes.add_sides(sides, conflict, version)
+        if parsed.sides:
+            outcomes.add_sides(parsed.sides, parsed.conflict, version)
         supported = outcomes.counts["checked"] > 0
-        if summary:
-            outcomes.add_wording(summary, supported, "a summary with no checked quote", "summary, model's wording",
-                                 "Summary, model's wording: ")
-        if disagreement and version in SIDED:
+        if parsed.summary:
+            outcomes.add_wording(parsed.summary, supported, "a summary with no checked quote",
+                                 "summary, model's wording", "Summary, model's wording: ")
+        if parsed.disagreement and version in SIDED:
             why = "a disagreement without its sides"
-            outcomes.add_wording(disagreement, False, why, lead=flagged(why))
-        elif disagreement:
-            outcomes.add_wording(disagreement, supported, "a disagreement with no checked quote",
+            outcomes.add_wording(parsed.disagreement, False, why, lead=flagged(why))
+        elif parsed.disagreement:
+            outcomes.add_wording(parsed.disagreement, supported, "a disagreement with no checked quote",
                                  "disagreement, model's wording", "Disagreement, model's wording: ")
         rendered = render(outcomes.parts)
         # Coverage of the rendered answer's content: its quotes and the model's lines,
