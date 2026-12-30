@@ -8,14 +8,18 @@ from the environment, which wins:
   REFDESK_MODEL     default deepseek/deepseek-chat-v3-0324: DeepSeek V3, a chat
                     model, not a reasoning one
   REFDESK_ZDR       default true: OpenRouter may route the request only to a
-                    zero data retention provider
+                    zero data retention provider. It can be false only when
+                    the base URL is on your own network: this computer, a
+                    private network address or a .local name
 
 The base URL and model can point anywhere that speaks the OpenAI API, such as
 Ollama at http://localhost:11434/v1.
 """
+import ipaddress
 import os
 import re
 import sys
+from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 from openai import APIStatusError, OpenAI
@@ -24,7 +28,23 @@ DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
 DEFAULT_MODEL = "deepseek/deepseek-chat-v3-0324"
 TEMPERATURE = 0  # the same passages and question give the same answer, as near as the model allows
 TRUE, FALSE = {"true", "1", "yes", "on"}, {"false", "0", "no", "off"}
+OWN_NETWORK = [ipaddress.ip_network(n) for n in (
+    "127.0.0.0/8", "::1/128",  # this computer
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7",  # private networks
+    "169.254.0.0/16", "fe80::/10")]  # link-local
 NO_ZDR_PROVIDER = re.compile(r"data policy|zero data retention|\bzdr\b|no endpoints", re.I)
+
+
+def on_own_network(url):
+    """Whether a base URL names this computer or another on the private network. Goes by the
+    address as written and looks no name up, so any other host name counts as hosted."""
+    host = ""
+    try:
+        host = (urlsplit(url).hostname or "").rstrip(".")
+        address = ipaddress.ip_address(host)
+    except ValueError:  # a name, or not a URL
+        return host == "localhost" or host.endswith(".local")
+    return any(address in network for network in OWN_NETWORK)
 
 
 def settings():
@@ -35,8 +55,13 @@ def settings():
     zdr = os.environ.get("REFDESK_ZDR", "true").strip().lower()
     if zdr not in TRUE | FALSE:
         sys.exit(f"REFDESK_ZDR is {zdr!r}: use true or false.")
+    base_url = os.environ.get("REFDESK_BASE_URL", "").strip() or DEFAULT_BASE_URL
+    if zdr in FALSE and not on_own_network(base_url):
+        sys.exit(f"REFDESK_ZDR is false and REFDESK_BASE_URL is {base_url}: zero data retention can be off only for "
+                 "a model on your own network (this computer, a private network address or a .local name).\n"
+                 "Stopped. Nothing was sent. Set REFDESK_ZDR=true to use a hosted model.")
     return {
-        "base_url": os.environ.get("REFDESK_BASE_URL", "").strip() or DEFAULT_BASE_URL,
+        "base_url": base_url,
         "model": os.environ.get("REFDESK_MODEL", "").strip() or DEFAULT_MODEL,
         "api_key": key,
         "zdr": zdr in TRUE,
