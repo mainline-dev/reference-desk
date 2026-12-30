@@ -60,6 +60,8 @@ RULES_V5 = [
     'A quote in "sides" is not repeated in the first "quotes".',
     'If the passages do not answer the question, reply exactly: {"quotes": [], "sides": []}',
 ]
+NEITHER_ANSWER_NOR_CORRECT = ('If the passages neither answer the question nor correct it, reply exactly: '
+                              '{"quotes": [], "sides": []}')
 RULES_V6 = [
     *RULES_V5[:3],
     'First compare what the question takes for granted with what the passages say. Most questions take nothing wrong '
@@ -70,7 +72,7 @@ RULES_V6 = [
     'Passages that only add advice, or do not mention what the question takes for granted, correct nothing.',
     'A quote in "correction" is not repeated in the first "quotes".',
     *RULES_V5[3:-1],
-    'If the passages neither answer the question nor correct it, reply exactly: {"quotes": [], "sides": []}',
+    NEITHER_ANSWER_NOR_CORRECT,
 ]
 RULES_V7 = [
     *RULES_V5[:-1],
@@ -80,7 +82,7 @@ RULES_V7 = [
     'A question that can be answered is answered, even if the answer is no or advises against something. Then '
     '"correction" is null, as it is for most questions.',
     'A quote in "correction" is not repeated in the first "quotes".',
-    RULES_V6[-1],
+    NEITHER_ANSWER_NOR_CORRECT,
 ]
 INTRO = "You answer questions using only the numbered passages you are given."
 JSON_FORM = "Reply with JSON only, in this form:\n"
