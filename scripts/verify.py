@@ -234,18 +234,20 @@ def parse_quotes(items):
     return quotes
 
 
+def parse_quoted(item, key):
+    """(the item's text under this key, its quotes) from an item of a reply that has both, or
+    None if it is not one."""
+    quotes = parse_quotes(item.get("quotes")) if isinstance(item, dict) else None
+    return None if quotes is None else (text_of(item, key), quotes)
+
+
 def parse_sides(items):
     """[(position, quotes)] from a reply's list of sides, or None if it is not one. A side
     with neither is left out."""
     if not isinstance(items or [], list):
         return None
-    sides = []
-    for item in items or []:
-        quotes = parse_quotes(item.get("quotes")) if isinstance(item, dict) else None
-        if quotes is None:
-            return None
-        sides.append((text_of(item, "position"), quotes))
-    return [side for side in sides if any(side)]
+    sides = [parse_quoted(item, "position") for item in items or []]
+    return None if None in sides else [side for side in sides if any(side)]
 
 
 def parse_correction(item):
@@ -253,11 +255,8 @@ def parse_correction(item):
     if it is not one."""
     if isinstance(item or "", str):
         item = {"wording": item}
-    quotes = parse_quotes(item.get("quotes")) if isinstance(item, dict) else None
-    if quotes is None:
-        return None
-    correction = text_of(item, "wording"), quotes
-    return correction if any(correction) else ()
+    correction = parse_quoted(item, "wording")
+    return correction if correction is None or any(correction) else ()
 
 
 def text_of(data, key):
