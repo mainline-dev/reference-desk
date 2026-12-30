@@ -6,9 +6,11 @@ passage number, like "Work integrates to trunk at least daily." [c2]. Every
 part of the answer gets one of three outcomes:
 
   checked    a quote found in its passage's text (not embed_text), ignoring
-             white space, link markup and the case of its first letter,
-             nothing else: the model sees each [words](url) as its words, so
-             that is what a quote is matched to
+             white space, link markup, the case of its first letter, the
+             style of quote marks, and bold, italic and code marks. Every word
+             and all other punctuation must match. The model sees each
+             [words](url) as its words, so that is what a quote is matched to.
+             A quote is shown as its source has it
   unchecked  the model's own words in a sentence that also has a checked quote:
              shown dimmed, as the model's wording, not from a source
   flagged    a quote not in its passage or without a passage number, and the
@@ -44,6 +46,13 @@ NOT_IN_SOURCES = "Not in the sources."
 QUOTE = re.compile(r'["“](?P<quote>[^"“”]+)["”](?:\s*\[c(?P<n>\d+)\])?')
 CITATION = re.compile(r"\[c\d+\]")
 LINK = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")  # a Markdown link or image: its words, then (url)
+# Bold, italic or code: the same mark on both sides of some words in one paragraph.
+SPAN = r"(?:(?!\n\s*\n).)+?"
+MARKED = re.compile(
+    rf"(?<!`)(?P<tick>`{{1,2}})(?!`)(?P<code>{SPAN})(?<!`)(?P=tick)(?!`)"
+    rf"|(?<![\w*])(?P<star>\*{{1,3}})(?![\s*])(?P<starred>{SPAN})(?<![\s*])(?P=star)(?![\w*])"
+    rf"|(?<!\w)(?P<line>_{{1,3}})(?![\s_])(?P<lined>{SPAN})(?<![\s_])(?P=line)(?!\w)", re.S)
+ONE_QUOTE_MARK = str.maketrans(dict.fromkeys('"“”‘’', "'"))
 LIST_MARKER = re.compile(r"(?m)^[ \t]*(?:\d+[.)]|[-*+•])[ \t]+")  # "1. ", "- ": layout, not words
 HELD = re.compile(r"\x00(\d+)\x00")
 # Sentence breaks outside quotes: after . ! or ?, after a quote or citation when a
@@ -74,19 +83,37 @@ def reduce_links(text):
     return "".join(parts), where, links
 
 
-def locate(quote, text):
-    """The (start, end) slice of text that a quote matches, or None.
+def drop_marks(text):
+    """(text without its bold, italic and code marks and with every quote mark as ', the
+    index in text of each character of that, and each pair of marks as (start of the opening
+    one, its end, start of the closing one, its end)).
 
-    Ignores white space, link markup and the case of the quote's first letter
-    (a sentence quoted from mid-sentence starts with a capital), and nothing
-    else. A quote that starts or ends inside a link takes the whole link, so
-    the slice never cuts through its markup."""
+    Only a pair around some words is a mark: the stars in "*.md and *.txt" and the
+    underscore in MAX_SIZE stay, as does everything inside code."""
+    marks = []
+
+    def look(start, end):
+        for match in MARKED.finditer(text[start:end]):
+            kind = match.lastgroup
+            inside = start + match.start(kind), start + match.end(kind)
+            marks.append((start + match.start(), *inside, start + match.end()))
+            if kind != "code":
+                look(*inside)
+
+    look(0, len(text))
+    dropped = {i for a, b, c, d in marks for i in (*range(a, b), *range(c, d))}
+    kept = [i for i in range(len(text)) if i not in dropped]
+    return "".join(text[i] for i in kept).translate(ONE_QUOTE_MARK), kept, marks
+
+
+def match_at(quote, text):
+    """The (start, end) slice of text that a quote matches, ignoring white space and the case
+    of the quote's first letter, or None."""
     target = flat(quote)
     if not target:
         return None
-    reduced, where, links = reduce_links(text)
-    squeezed, at = [], []  # reduced text with each run of white space as one space
-    for match in re.finditer(r"\s+|\S+", reduced):
+    squeezed, at = [], []  # text with each run of white space as one space
+    for match in re.finditer(r"\s+|\S+", text):
         if match.group().isspace():
             squeezed.append(" ")
             at.append(match.start())
@@ -97,15 +124,43 @@ def locate(quote, text):
     k = squeezed.find(target)
     if k < 0 and target[0].isalpha():
         k = squeezed.find(target[0].swapcase() + target[1:])
-    if k < 0:
-        return None
-    start, end = where[at[k]], where[at[k + len(target) - 1]] + 1
+    return None if k < 0 else (at[k], at[k + len(target) - 1] + 1)
+
+
+def locate(quote, text):
+    """The (start, end) slice of text that a quote matches, or None.
+
+    Ignores white space, link markup and the case of the quote's first letter
+    (a sentence quoted from mid-sentence starts with a capital). Failing that, also
+    ignores the style of quote marks and bold, italic and code marks. Every word and
+    all other punctuation must match. A quote that starts or ends inside a link takes
+    the whole link, so the slice never cuts through its markup."""
+    reduced, where, links = reduce_links(text)
+    span = match_at(quote, reduced)
+    if span is None:
+        plain, kept, marks = drop_marks(reduced)
+        span = match_at(drop_marks(quote)[0], plain)
+        if span is None:
+            return None
+        start, end = kept[span[0]], kept[span[1] - 1] + 1
+        for opening, inside, closing, after in reversed(marks):  # inner marks first
+            start = opening if start == inside else start
+            end = after if end == closing else end
+        span = start, end
+    start, end = where[span[0]], where[span[1] - 1] + 1
     for link_start, link_end in links:
         if link_start <= start < link_end:
             start = link_start
         if link_start < end <= link_end:
             end = link_end
     return start, end
+
+
+def as_in_source(quote, source):
+    """A checked quote as its source has it: the quote itself, unless it only matched the
+    source's slice by ignoring quote marks or bold marks."""
+    written = reduce_links(source)[0]
+    return quote if match_at(quote, written) else flat(written)
 
 
 def words(text):
@@ -199,7 +254,7 @@ def check(record):
         return unit, unit.get("title", chunk["heading_path"][0]), unit.get("url") or unit.get("path", chunk["unit_id"])
 
     def add_quote(quote, n, result):
-        """Record one quote's outcome, given find()'s result."""
+        """Record one quote's outcome, given find()'s result. Returns the quote as shown."""
         nonlocal covered
         chunk, span, problem = result
         if problem:
@@ -210,9 +265,13 @@ def check(record):
             outcome = {"quote": quote, "passage": n, "outcome": "checked", "chunk": chunk["id"],
                        "start": span[0], "end": span[1],
                        "unit_start": chunk["start"] + span[0], "unit_end": chunk["start"] + span[1]}
+            shown = as_in_source(quote, chunk["text"][slice(*span)])
+            if shown != quote:
+                outcome["source_text"] = shown
         counts[outcome["outcome"]] += 1
         saved.append(outcome)
         parts.append({**outcome, "source": None if problem else source(chunk)})
+        return outcome.get("source_text", quote)
 
     def add_wording(text, supported, why, label="model's wording, not from a source"):
         """The model's own words: unchecked beside a checked quote, flagged without one."""
@@ -235,7 +294,7 @@ def check(record):
         lines, content = [], []
         for quote, n in quotes:
             result = chunk, _, problem = find(quote, n, ids, chunks)
-            add_quote(quote, n, result)
+            quote = add_quote(quote, n, result)
             cite = f" [c{n}]" if n else ""
             if problem:
                 lines.append(f'Flagged ({problem}): "{quote}"{cite}')
@@ -286,7 +345,7 @@ def report(record, found):
             print(f"{dim}{outcome}{part['wording']}{why}{plain}")
             continue
         cite = f" [c{part['passage']}]" if part["passage"] else ""
-        print(f'{outcome}"{part["quote"]}"{cite}')
+        print(f'{outcome}"{part.get("source_text", part["quote"])}"{cite}')
         if part["outcome"] == "flagged":
             print(f"           {part['why']}")
         else:

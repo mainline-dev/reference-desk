@@ -67,7 +67,7 @@ class Links(unittest.TestCase):
         start, end = verifier.locate("2015 State of DevOps Report", self.TEXT)
         self.assertEqual(self.TEXT[start:end], "[2015 State of DevOps\nReport](https://dora.dev/research/2015/report.pdf#page=20)")
 
-    def test_link_markup_is_the_only_thing_besides_white_space_that_is_ignored(self):
+    def test_a_links_address_and_the_words_around_it_must_match(self):
         self.assertIsNone(verifier.locate("The 2015 State of DevOps Report shows that teams perform better", self.TEXT))
         self.assertIsNone(verifier.locate("A 2015 State of DevOps Report (PDF) shows", self.TEXT))
         self.assertIsNone(verifier.locate("https://dora.dev/research/2015/report.pdf", self.TEXT))
@@ -83,6 +83,47 @@ class Links(unittest.TestCase):
     def test_text_without_links_matches_ignoring_white_space(self):
         start, end = verifier.locate("one  two\nthree", "zero one two three four")
         self.assertEqual((start, end), (5, 18))
+
+
+class Marks(unittest.TestCase):
+    """Real quotes count when only their quote marks or bold marks differ from the source
+    (Mainline story 6018B497). Passages are as in the sources."""
+    LOGS = 'Logs are commonly written to a file on disk (a\n"logfile"); but this is only an output format.'
+    FLAKY = "1. **Quarantine the test** - remove it from the *gating* suite with `git mv`.\n2. __Fix it__ or delete it."
+    TRUNK = "If branches are used:\n  - They originate from the trunk\n  - They re-integrate to the trunk\n"
+
+    def found(self, quote, passage):
+        """The slice of the passage that a quote matches, or None."""
+        span = verifier.locate(quote, passage)
+        return span and passage[slice(*span)]
+
+    def test_a_different_style_of_quote_mark(self):
+        for quoted in ["'logfile'", "‘logfile’", "“logfile”"]:
+            quote = f"Logs are commonly written to a file on disk (a {quoted}); but this is only an output format."
+            self.assertEqual(self.found(quote, self.LOGS), self.LOGS, quoted)
+        self.assertEqual(self.found("a team's work", "a team’s work"), "a team’s work")
+
+    def test_missing_bold_italic_or_code_marks(self):
+        self.assertEqual(self.found("Quarantine the test - remove it from the gating suite with git mv.", self.FLAKY),
+                         "**Quarantine the test** - remove it from the *gating* suite with `git mv`.")
+        self.assertEqual(self.found("Fix it or delete it.", self.FLAKY), "__Fix it__ or delete it.")
+        self.assertEqual(self.found("the test - remove it", self.FLAKY), "the test** - remove it")
+        self.assertEqual(self.found("'Fix it'", 'Do not say "**Fix it**"'), '"**Fix it**"')
+
+    def test_a_changed_word(self):
+        self.assertIsNone(self.found("Quarantine a test - remove it from the gating suite", self.FLAKY))
+        self.assertIsNone(self.found("written to a file on disk (a 'log file')", self.LOGS))
+
+    def test_changed_punctuation(self):
+        self.assertIsNone(self.found("If branches are used: They originate from the trunk; They re-integrate to the trunk",
+                                     self.TRUNK))
+        self.assertIsNone(self.found("Quarantine the test: remove it", self.FLAKY))
+
+    def test_stars_and_underscores_that_mark_nothing_must_match(self):
+        self.assertIsNone(self.found("build all .md and .txt files", "build all *.md and *.txt files"))
+        self.assertIsNone(self.found("set MAXSIZE to 2 3", "set MAX_SIZE to 2 * 3"))
+        self.assertIsNone(self.found("name is a b c", "name is a_b_c"))
+        self.assertIsNone(self.found("run ls .py", "run `ls *.py*`"))
 
 
 class Structured(unittest.TestCase):

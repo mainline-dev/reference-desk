@@ -24,9 +24,15 @@ of the reference desk needs to know which words come from a source.
 Exact quotes, checked by a program. The model sees the top 8 passages
 as [c1] to [c8], with links reduced to their words, and must quote
 exact sentences with their passage numbers. verify.py finds each quote
-in its passage's text, ignoring white space, link markup and the case
-of the quote's first letter, and nothing else. It records the exact
-slice of the chunk text each checked quote matched.
+in its passage's text, ignoring white space, link markup, the case of
+the quote's first letter, the style of quote marks, and bold, italic
+and code marks. Every word and all other punctuation must match. It
+records the exact slice of the chunk text each checked quote matched,
+and shows the quote as the source has it.
+
+Quote marks and bold, italic and code marks were added on 30 December
+2026. In the first scoring run of 29 questions, 5 answers failed only
+because the model wrote 'logfile' for "logfile" or left out bold marks.
 
 Every part of an answer is checked (an exact quote), unchecked (the
 model's own words beside a checked quote, labelled as its wording) or
