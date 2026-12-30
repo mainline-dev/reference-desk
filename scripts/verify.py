@@ -127,6 +127,21 @@ def match_at(quote, text):
     return None if k < 0 else (at[k], at[k + len(target) - 1] + 1)
 
 
+def match_ignoring_marks(quote, text):
+    """The (start, end) slice of text that a quote matches when the style of quote marks and
+    bold, italic and code marks are ignored too, or None. A slice that starts or ends at a
+    mark takes the mark."""
+    plain, kept, marks = drop_marks(text)
+    span = match_at(drop_marks(quote)[0], plain)
+    if span is None:
+        return None
+    start, end = kept[span[0]], kept[span[1] - 1] + 1
+    for opening, inside, closing, after in reversed(marks):  # inner marks first
+        start = opening if start == inside else start
+        end = after if end == closing else end
+    return start, end
+
+
 def locate(quote, text):
     """The (start, end) slice of text that a quote matches, or None.
 
@@ -136,17 +151,9 @@ def locate(quote, text):
     all other punctuation must match. A quote that starts or ends inside a link takes
     the whole link, so the slice never cuts through its markup."""
     reduced, where, links = reduce_links(text)
-    span = match_at(quote, reduced)
+    span = match_at(quote, reduced) or match_ignoring_marks(quote, reduced)
     if span is None:
-        plain, kept, marks = drop_marks(reduced)
-        span = match_at(drop_marks(quote)[0], plain)
-        if span is None:
-            return None
-        start, end = kept[span[0]], kept[span[1] - 1] + 1
-        for opening, inside, closing, after in reversed(marks):  # inner marks first
-            start = opening if start == inside else start
-            end = after if end == closing else end
-        span = start, end
+        return None
     start, end = where[span[0]], where[span[1] - 1] + 1
     for link_start, link_end in links:
         if link_start <= start < link_end:
