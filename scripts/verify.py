@@ -238,12 +238,13 @@ def sentences(answer):
     return found
 
 
-STRUCTURED = {"v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10"}  # prompt versions whose reply is JSON: quotes, a summary and any disagreement
-SIDED = {"v4", "v5", "v6", "v7", "v8", "v9", "v10"}  # those of them that give each side of a disagreement on its own
-CONFLICT = {"v5", "v6", "v7", "v8", "v9", "v10"}  # those of them that also say what the sides conflict on
-CORRECTS = {"v6", "v7", "v8", "v9", "v10"}  # those of them that correct what a question assumes
-LOOKS = {"v8", "v9"}  # those of them that look for disagreements in a second request
-CHECKS = {"v9"}  # those of them that check a disagreement found, in a third
+# What each prompt version asks for. A new version that asks for all that v7 does goes in CORRECTS.
+CORRECTS = {"v6", "v7", "v8", "v9", "v10"}  # correct what a question assumes
+CONFLICT = CORRECTS | {"v5"}  # say what the sides of a disagreement conflict on
+SIDED = CONFLICT | {"v4"}  # give each side of a disagreement on its own
+STRUCTURED = SIDED | {"v3"}  # reply with JSON: quotes, a summary and any disagreement
+LOOKS = {"v8", "v9"}  # look for disagreements in a second request
+CHECKS = {"v9"}  # check a disagreement found, in a third
 
 
 def parse_quotes(items):
