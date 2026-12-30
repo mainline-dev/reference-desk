@@ -225,5 +225,29 @@ class SavedQuotes(unittest.TestCase):
              "heading": "Logs are a stream."}])
 
 
+class Look(unittest.TestCase):
+    """The second request of prompt v8, which looks for disagreements."""
+    SIDES = [("Daily.", [("Merge daily.", 1)]), ("Weekly.", [("Merge weekly.", 2)])]
+
+    def reply(self, **parts):
+        return verifier.Reply(**{"quotes": [("Merge daily.", 1), ("Merge.", 3)], "summary": "", "disagreement": "",
+                                 "sides": [], "conflict": "", "correction": (), **parts})
+
+    def test_a_quote_in_a_side_is_not_repeated(self):
+        found = verifier.with_look(self.reply(), (self.SIDES, "How often."))
+        self.assertEqual((found.quotes, found.sides, found.conflict), ([("Merge.", 3)], self.SIDES, "How often."))
+
+    def test_nothing_found_or_no_look_leaves_the_reply_alone(self):
+        own = self.reply(sides=self.SIDES, conflict="Its own.")
+        for look in [([], ""), None]:
+            self.assertEqual(verifier.with_look(own, look), own)
+
+    def test_only_v8_looks_and_only_with_an_answer_to_add_to(self):
+        answer = '{"quotes": [{"quote": "Merge daily.", "passage": "c1"}]}'
+        self.assertTrue(verifier.worth_a_look(answer, "v8"))
+        for reply, version in [(answer, "v7"), ('{"quotes": []}', "v8"), ("Not JSON.", "v8"), (answer, "v1")]:
+            self.assertFalse(verifier.worth_a_look(reply, version), (reply, version))
+
+
 if __name__ == "__main__":
     unittest.main()

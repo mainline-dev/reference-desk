@@ -35,6 +35,12 @@ Prompts v6 and v7 also ask for a correction when the question assumes something 
 passages contradict: the model's words, with their own quotes. It comes first
 in the answer, and is flagged unless one of those quotes checks.
 
+Prompt v8 is v7 with a second request, which only looks for disagreements. Its
+reply is saved beside the answer, and its sides are checked in the same way. If
+it failed, the answer says that disagreements were not checked. Prompt v9 also
+checks a disagreement it finds with a third request, and leaves it out unless
+every side is recommended by its quotes and a team could not follow them all.
+
 An answer with a checked quote also says that its text was adapted for search.
 
 Quote coverage is the share of the answer's words that are inside checked
@@ -58,6 +64,7 @@ UNITS = Path("corpus/units.jsonl")
 SOURCES = Path(__file__).resolve().parents[1] / "sources.toml"
 ANSWERS = Path("corpus/answers")
 NOT_IN_SOURCES = "Not in the sources."
+NOT_LOOKED = "Disagreements between the sources were not checked."
 ADAPTED = "The quotes are from text that was adapted for search: see SOURCES.md."
 
 # A quote in straight or curly double quotes, and the [cN] straight after it, if any.
@@ -231,10 +238,12 @@ def sentences(answer):
     return found
 
 
-STRUCTURED = {"v3", "v4", "v5", "v6", "v7"}  # prompt versions whose reply is JSON: quotes, a summary and any disagreement
-SIDED = {"v4", "v5", "v6", "v7"}  # those of them that give each side of a disagreement on its own
-CONFLICT = {"v5", "v6", "v7"}  # those of them that also say what the sides conflict on
-CORRECTS = {"v6", "v7"}  # those of them that correct what a question assumes
+STRUCTURED = {"v3", "v4", "v5", "v6", "v7", "v8", "v9"}  # prompt versions whose reply is JSON: quotes, a summary and any disagreement
+SIDED = {"v4", "v5", "v6", "v7", "v8", "v9"}  # those of them that give each side of a disagreement on its own
+CONFLICT = {"v5", "v6", "v7", "v8", "v9"}  # those of them that also say what the sides conflict on
+CORRECTS = {"v6", "v7", "v8", "v9"}  # those of them that correct what a question assumes
+LOOKS = {"v8", "v9"}  # those of them that look for disagreements in a second request
+CHECKS = {"v9"}  # those of them that check a disagreement found, in a third
 
 
 def parse_quotes(items):
@@ -318,6 +327,35 @@ def parse_reply(answer, version):
         return None
     conflict = text_of(data, "conflict") if sides and version in CONFLICT else ""
     return Reply(*parsed, sides=sides, conflict=conflict, correction=correction)
+
+
+def parse_look(record):
+    """(sides, conflict) from a record's second request, or None if it failed or its reply is not
+    the JSON it asks for."""
+    data = parse_json((record.get("look") or {}).get("answer") or "")
+    sides = None if data is None else parse_sides(data.get("sides"))
+    return None if sides is None else (sides, text_of(data, "conflict"))
+
+
+def parse_check(record, sides):
+    """Whether a record's third request says that this many sides really disagree, or None if it
+    failed or its reply is not the JSON it asks for."""
+    data = parse_json((record["look"].get("check") or {}).get("answer") or "") or {}
+    recommends, could_follow_all = data.get("recommends"), data.get("could_follow_all")
+    answers = [*recommends, could_follow_all] if isinstance(recommends, list) else []
+    if len(answers) != sides + 1 or not all(isinstance(a, bool) for a in answers):
+        return None
+    return all(recommends) and not could_follow_all
+
+
+def with_look(reply, look):
+    """A Reply with the disagreement that the second request found, if it found one. A quote that
+    is in one of its sides is not repeated before them."""
+    if not look or not look[0]:
+        return reply
+    sides, conflict = look
+    in_sides = [quote for _, quotes in sides for quote in quotes]
+    return reply._replace(sides=sides, conflict=conflict, quotes=[q for q in reply.quotes if q not in in_sides])
 
 
 def place(quote, chunk):
@@ -424,6 +462,11 @@ def says_not_in_sources(answer, version):
     return flat(answer) == NOT_IN_SOURCES or bool(parsed and not any(parsed))
 
 
+def worth_a_look(answer, version):
+    """Whether to send the second request: the version has one, and there is an answer to add to."""
+    return version in LOOKS and parse_reply(answer, version) is not None and not says_not_in_sources(answer, version)
+
+
 def shown(part):
     """The text of one part of a checked answer: the model's words, or a quote as its source has it."""
     return part["wording"] if "wording" in part else part.get("source_text", part["quote"])
@@ -498,13 +541,19 @@ class Outcomes:
         for quote, n, result in found:
             self.add_quote(quote, n, result)
 
-    def add_sides(self, sides, conflict, version):
-        """A disagreement: that there is one, then each side's position and its quotes."""
+    def weigh(self, sides, conflict, version):
+        """(each side's quotes with what find() says of them, the pages its checked quotes are from,
+        why the disagreement does not hold up or None if it does)."""
         found = [[(quote, n, self.find(quote, n)) for quote, n in quotes] for _, quotes in sides]
         pages = [{chunk["unit_id"] for *_, (chunk, _, problem) in side if problem is None} for side in found]
         why = why_unbacked([position for position, _ in sides], pages)
         if not why and version in CONFLICT and not conflict:
             why = "it does not say what the sides conflict on"
+        return found, pages, why
+
+    def add_sides(self, sides, conflict, version):
+        """A disagreement: that there is one, then each side's position and its quotes."""
+        found, pages, why = self.weigh(sides, conflict, version)
         only, names = name_sides(pages, self.units, load_sources())
         who, lead = f"Pages of {only}" if only and not why else "The sources", flagged(why) if why else ""
         if conflict:
@@ -540,6 +589,33 @@ class Outcomes:
                              "disagreement, model's wording", "Disagreement, model's wording: ")
 
 
+def sides_to_check(record, chunks, units):
+    """The sides of the disagreement that a record's second request found, if its version checks
+    them and their quotes hold up, or None: [(position, [(quote, page title, headings)])]."""
+    version, look = record["prompt_version"], parse_look(record)
+    if version not in CHECKS or not look or not look[0]:
+        return None
+    found, _, why = Outcomes(record["chunks"], chunks, units).weigh(*look, version)
+    if why:
+        return None
+    return [(position, [(quote, units.get(chunk["unit_id"], {}).get("title", chunk["heading_path"][0]),
+                         chunk["heading_path"])
+                        for quote, _, (chunk, _, problem) in side if problem is None])
+            for (position, _), side in zip(look[0], found)]
+
+
+def settled_look(record, outcomes):
+    """(sides, conflict) to show from a record's second request, with no sides if there is no
+    disagreement, or None if disagreements were not checked."""
+    version, look = record["prompt_version"], parse_look(record)
+    if version not in CHECKS or not look or not look[0]:
+        return look
+    if outcomes.weigh(*look, version)[2]:
+        return [], ""  # its quotes do not hold it up, so there was nothing to check
+    real = parse_check(record, len(look[0]))
+    return None if real is None else look if real else ([], "")
+
+
 def check(record):
     """Work out whether every part of an answer is checked, unchecked or flagged, and add the
     counts, the quotes and quote coverage to its record. Prints nothing: returns what report()
@@ -560,8 +636,11 @@ def check(record):
         coverage, rendered = 0.0, answer
     elif structured:
         # Verify each quote, then render the answer from what checked.
-        outcomes.add_reply(parsed, version)
+        look = settled_look(record, outcomes) if version in LOOKS else None
+        outcomes.add_reply(with_look(parsed, look), version)
         rendered = render(outcomes.parts)
+        if version in LOOKS and look is None:
+            rendered += f"\n\n{NOT_LOOKED}"
         # Coverage of the rendered answer's content: its quotes and the model's lines,
         # not the credits and the note on adapted text the renderer adds.
         total = len(words(" ".join(map(shown, outcomes.parts))))

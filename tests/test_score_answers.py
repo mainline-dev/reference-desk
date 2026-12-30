@@ -48,5 +48,15 @@ class Mark(unittest.TestCase):
                              ("failed", "no quote from a page graded as answering it"))
 
 
+class JudgementKey(unittest.TestCase):
+    def test_a_judgement_is_of_the_disagreement_looked_for_too(self):
+        key = lambda **more: scoring.judgement_key(ORDINARY, {**answer("Merge daily."), **more})
+        self.assertNotEqual(key(look={"answer": "one"}), key(look={"answer": "another"}))
+        self.assertNotEqual(key(look={"answer": None}), key())
+        self.assertNotEqual(key(look={"answer": "one", "check": {"answer": "yes"}}),
+                            key(look={"answer": "one", "check": {"answer": "no"}}))
+        self.assertEqual(key(look={"answer": "one", "provider": "x"}), key(look={"answer": "one", "provider": "y"}))
+
+
 if __name__ == "__main__":
     unittest.main()

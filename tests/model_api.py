@@ -9,6 +9,10 @@ class APIStatusError(Exception):
         self.status_code, self.message, self.body = status_code, message, {"error": {"message": message}}
 
 
+class APIConnectionError(Exception):
+    """The API could not be reached."""
+
+
 class ModelAPI:
     """Records every request, with the address it went to. Replies with the text given, or what a
     function of the request gives, or refuses with an error."""
@@ -20,7 +24,8 @@ class ModelAPI:
         """The modules llm.py imports, to put in sys.modules while it loads."""
         dotenv, openai = types.ModuleType("dotenv"), types.ModuleType("openai")
         dotenv.load_dotenv = lambda: None  # the tests' settings never come from a real .env
-        openai.APIStatusError, openai.OpenAI = APIStatusError, self.client
+        openai.APIStatusError, openai.APIConnectionError = APIStatusError, APIConnectionError
+        openai.OpenAI = self.client
         return {"dotenv": dotenv, "openai": openai}
 
     def client(self, base_url, api_key):

@@ -22,7 +22,7 @@ import sys
 from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
-from openai import APIStatusError, OpenAI
+from openai import APIConnectionError, APIStatusError, OpenAI
 
 DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
 DEFAULT_MODEL = "deepseek/deepseek-chat-v3-0324"
@@ -33,6 +33,10 @@ OWN_NETWORK = [ipaddress.ip_network(n) for n in (
     "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7",  # private networks
     "169.254.0.0/16", "fe80::/10")]  # link-local
 NO_ZDR_PROVIDER = re.compile(r"data policy|zero data retention|\bzdr\b|no endpoints", re.I)
+
+
+class RequestFailed(SystemExit):
+    """A request that got no reply. It stops the program with why, unless the caller can go on without."""
 
 
 def host_of(url):
@@ -101,10 +105,13 @@ def chat(config, system, user):
         inner = body.get("error") if isinstance(body.get("error"), dict) else body
         detail = inner.get("message") or error.message or str(error)
         if config["zdr"] and (error.status_code == 404 or NO_ZDR_PROVIDER.search(detail)):
-            sys.exit(f"No zero data retention provider will serve {config['model']} for this request "
-                     f"({error.status_code}: {detail}).\nStopped. The request was not sent again "
-                     "without zero data retention. Choose a model with a ZDR provider in REFDESK_MODEL.")
-        sys.exit(f"The model request failed ({error.status_code}): {detail}")
+            raise RequestFailed(
+                f"No zero data retention provider will serve {config['model']} for this request "
+                f"({error.status_code}: {detail}).\nStopped. The request was not sent again "
+                "without zero data retention. Choose a model with a ZDR provider in REFDESK_MODEL.")
+        raise RequestFailed(f"The model request failed ({error.status_code}): {detail}")
+    except APIConnectionError as error:
+        raise RequestFailed(f"The model could not be reached: {error}")
     provider = (response.model_extra or {}).get("provider")
     # The model is meant to answer without reasoning; this records whether it did.
     details = getattr(response.usage, "completion_tokens_details", None)

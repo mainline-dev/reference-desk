@@ -72,6 +72,16 @@ as 18 of 29 dev answers passed with it. It has a cost: v6 and v7
 reported no disagreement on any dev question, and missed the one that v4
 and v5 found.
 
+Five questions with real disagreements were then added to the dev set, and
+v7 reported one of them. Two more prompts were tried on 30 December 2026,
+and neither is the default. v8 is v7 with a second request that only looks
+for disagreements. It found 4 of the real ones, and reported one on 8 of
+the 19 ordinary questions. v9 also checks each disagreement found with a
+third request, which asks whether one team could follow both sides. It
+turned down all 13 it was shown, the real ones included. The model can find
+a disagreement but cannot tell a real one from a false one. Both prompts
+are kept, to try again with a stronger model.
+
 This applies the AIS framework of Rashkin et al. (2023), under which
 output about the world "is to be verified against an independent,
 provided source", with a check a program can run.

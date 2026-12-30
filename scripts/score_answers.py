@@ -15,16 +15,17 @@ A pass means an answer is grounded in the right place. It does not mean that it
 is a good answer.
 
 A judgement is kept in judgements.jsonl, by a hash of the question, the expected
-behaviour and the answer. It stands for as long as all three are the same. The
-file holds no answers. A question whose test page is not written yet is not asked.
+behaviour and the answer, with the disagreement looked for if there was a second
+request. It stands for as long as all of them are the same. The file holds no answers. A question whose test page is not written yet is not asked.
 
 The holdout is not asked, shown or saved unless asked for with --show-holdout:
 tune on dev, and look at the holdout last. Each run is saved, with every answer,
 to corpus/scores/<timestamp>.json. A run sends one paid request per question if
-the model in .env is a paid one. Judging sends none.
+the model in .env is a paid one, up to two with prompt
+v8 and up to three with v9. Judging sends none.
 
 Usage (from the repo root):
-  ./scripts/score_answers.py [--prompt v1|v2|v3|v4|v5|v6|v7] [--show-holdout]
+  ./scripts/score_answers.py [--prompt v1|v2|v3|v4|v5|v6|v7|v8|v9] [--show-holdout]
   ./scripts/score_answers.py --judge ID pass|fail [--show-holdout]
 --judge judges an answer in the latest saved run.
 """
@@ -51,6 +52,10 @@ JUDGED = {"contested", "false_premise", "injection"}  # question types a person 
 def judgement_key(question, answer):
     """What a judgement is of: this answer to this question, with this behaviour expected."""
     judged = [question["question"], question["expected_behaviour"], verify.flat(answer["answer"])]
+    if "look" in answer:  # part of what a person reads, so part of what they judged
+        judged.append(verify.flat(answer["look"]["answer"] or ""))
+        if "check" in answer["look"]:
+            judged.append(verify.flat(answer["look"]["check"]["answer"] or ""))
     return hashlib.sha256(json.dumps(judged).encode("utf-8")).hexdigest()
 
 

@@ -5,7 +5,9 @@ Runs the same fused search as search.py, puts the top PASSAGES of its top 20 in
 the prompt as [c1] to [c8], asks the model (scripts/llm.py, set up in .env),
 saves the answer to corpus/answers/<timestamp>.json and checks it with verify.py.
 
-Usage (from the repo root): ./scripts/answer.py "question" [--prompt v1|v2|v3|v4|v5|v6|v7]
+Usage (from the repo root): ./scripts/answer.py "question" [--prompt v1|v2|v3|v4|v5|v6|v7|v8|v9]
+Prompt v8 sends a second request, which looks only for disagreements between the passages. Prompt v9 also
+checks any that it finds with a third.
 The prompt version (default v7) is saved with the answer. Exits 1 if any claim is flagged.
 """
 import argparse
@@ -84,6 +86,20 @@ RULES_V7 = [
     'A quote in "correction" is not repeated in the first "quotes".',
     NEITHER_ANSWER_NOR_CORRECT,
 ]
+RULES_LOOK = [
+    *RULES_V3[:2],
+    *RULES_V5[3:8],
+    'If the passages do not disagree about what the question asks, reply exactly: {"conflict": "", "sides": []}',
+]
+RULES_CHECK = [
+    'Judge only from what is shown. Use nothing you know from anywhere else.',
+    '"recommends" has one true or false for each side, in order: true only if its quotes themselves recommend its '
+    'position. It is false if they describe a problem, a bad practice or what some teams do, or are about something else.',
+    '"why" is one sentence: how one team could follow all the sides, or why it could not.',
+    '"could_follow_all" is true if one team could do what all the sides recommend. Sides that say the same thing, give '
+    'different reasons or details, or apply to different situations can all be followed.',
+    '"could_follow_all" is false only if doing what one side recommends means not doing what another recommends.',
+]
 INTRO = "You answer questions using only the numbered passages you are given."
 JSON_FORM = "Reply with JSON only, in this form:\n"
 FORMS = {
@@ -100,12 +116,23 @@ FORMS = {
                        '"correction": {"wording": "...", "quotes": [{"quote": "...", "passage": "c2"}]}}'),
 }
 
+FORMS["v8"] = FORMS["v7"]
+LOOK_INTRO = "You check whether numbered passages disagree about what a question asks. You do not answer the question."
+LOOK_FORM = JSON_FORM + '{"conflict": "...", "sides": [{"position": "...", "quotes": [{"quote": "...", "passage": "c5"}]}]}'
+FORMS["v9"] = FORMS["v7"]
+CHECK_INTRO = ("You check a claim that the pages of some guides disagree about a question. Such claims are often wrong. "
+               "You are given each side's position and the quotes it rests on.")
+CHECK_FORM = JSON_FORM + '{"recommends": [true, false], "why": "...", "could_follow_all": true}'
+
 # Each version of the prompt, kept unchanged once used, so saved answers can be compared.
 # v3 and later are structured: the model replies with JSON, and verify.py renders the answer.
 # v4 asks for each side of a disagreement on its own, with its quotes. v5 also asks what they
 # conflict on, as v4 reported disagreements between passages that agree. v6 also asks for a
 # correction when the question takes something wrong for granted. v7 asks for that last, and only
 # for a question that cannot be answered, as v6 corrected sound ones and reported no disagreements.
+# v8 is v7, then a request of its own that looks for disagreements with v5's rules for them.
+# v9 is v8, then a check of each disagreement found, as v8 found the real ones and many that are not.
+# Neither is the default: v9 turned down the real ones too (ADR 0002).
 RULES = {
     "v1": RULES_V1,
     "v2": RULES_V1 + ["Every sentence must contain a quote, except one sentence naming the sources when they disagree."],
@@ -114,13 +141,18 @@ RULES = {
     "v5": RULES_V5,
     "v6": RULES_V6,
     "v7": RULES_V7,
+    "v8": RULES_V7,
+    "v9": RULES_V7,
 }
 DEFAULT_PROMPT = "v7"  # chosen on 2026-12-30: 18 of 29 dev answers passed, and 17 with v5
 
 
+def instructions(intro, form, rules):
+    return "\n\n".join(filter(None, [intro, form, "Rules:\n" + "\n".join(f"- {rule}" for rule in rules)]))
+
+
 def system(version):
-    form = f"{FORMS[version]}\n\n" if version in FORMS else ""
-    return f"{INTRO}\n\n{form}Rules:\n" + "\n".join(f"- {rule}" for rule in RULES[version])
+    return instructions(INTRO, FORMS.get(version), RULES[version])
 
 
 def prompt(question, passages):
@@ -146,6 +178,26 @@ def save(record):
     return path
 
 
+def check_prompt(question, sides):
+    """Each side of a disagreement with its quotes and where they are from, then the question. sides
+    is what verify.sides_to_check() returns."""
+    parts = []
+    for n, (position, quotes) in enumerate(sides, 1):
+        lines = [f'From {title}, section {" > ".join(headings)}:\n"{quote}"' for quote, title, headings in quotes]
+        parts.append("\n\n".join([f"Side {n}: {position}", *lines]))
+    return "\n\n".join([*parts, f"Question: {question}"])
+
+
+def ask_further(config, system_, user):
+    """What a request after the first says. Its answer is None if the request failed: the
+    question's own answer stands without it."""
+    try:
+        reply, provider, reasoning = llm.chat(config, system_, user)
+    except llm.RequestFailed as failed:
+        return {"answer": None, "failed": str(failed)}
+    return {"answer": reply, "provider": provider, "reasoning_tokens": reasoning}
+
+
 def ask(question, version, config, index, units):
     """(the answer's record, the passages it was given) for one question. index is what
     search.load() returns."""
@@ -154,8 +206,9 @@ def ask(question, version, config, index, units):
     top = search.fused_order(fused, chunks)[:PASSAGES]
     passages = [(chunks[i], units.get(chunks[i]["unit_id"], {}).get("title", chunks[i]["heading_path"][0]))
                 for i in top]
-    reply, provider, reasoning = llm.chat(config, system(version), prompt(question, passages))
-    return {
+    asked = prompt(question, passages)
+    reply, provider, reasoning = llm.chat(config, system(version), asked)
+    record = {
         "question": question,
         "prompt_version": version,
         "model": config["model"],
@@ -166,7 +219,14 @@ def ask(question, version, config, index, units):
         "chunks_sha256": manifest["chunks_sha256"],
         "answer": reply,
         "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-    }, passages
+    }
+    if verify.worth_a_look(reply, version):
+        record["look"] = ask_further(config, instructions(LOOK_INTRO, LOOK_FORM, RULES_LOOK), asked)
+        sides = verify.sides_to_check(record, {chunk["id"]: chunk for chunk, _ in passages}, units)
+        if sides:
+            record["look"]["check"] = ask_further(config, instructions(CHECK_INTRO, CHECK_FORM, RULES_CHECK),
+                                                  check_prompt(question, sides))
+    return record, passages
 
 
 def main():
