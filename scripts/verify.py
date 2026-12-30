@@ -382,24 +382,25 @@ def render(parts):
     return "\n\n".join(lines)
 
 
-def check(record):
-    """Work out whether every part of an answer is checked, unchecked or flagged, and add the
-    counts, the quotes and quote coverage to its record. Prints nothing: returns what report()
-    needs to show it."""
-    raw = CHUNKS.read_bytes()
-    chunks = {c["id"]: c for c in map(json.loads, raw.decode("utf-8").splitlines())}
-    units = {u["id"]: u for u in map(json.loads, UNITS.read_text(encoding="utf-8").splitlines())}
-    ids, answer, version = record["chunks"], record["answer"], record.get("prompt_version")
-    counts, saved, parts, covered = {"checked": 0, "unchecked": 0, "flagged": 0}, [], [], 0
+class Outcomes:
+    """Collects the outcome of each part of an answer: the parts in order, every quote, how
+    many parts have each outcome, and how many words are in checked quotes."""
 
-    def add_quote(quote, n, result):
+    def __init__(self, ids, chunks, units):
+        self.ids, self.chunks, self.units = ids, chunks, units
+        self.counts = {"checked": 0, "unchecked": 0, "flagged": 0}
+        self.quotes, self.parts, self.covered = [], [], 0
+
+    def find(self, quote, n):
+        return find(quote, n, self.ids, self.chunks)
+
+    def add_quote(self, quote, n, result):
         """Record one quote's outcome, given find()'s result."""
-        nonlocal covered
         chunk, span, problem = result
         if problem:
             outcome = {"quote": quote, "passage": n, "outcome": "flagged", "why": problem}
         else:
-            covered += len(words(quote))
+            self.covered += len(words(quote))
             # The exact slice of the chunk's text, and of its unit's (chunk start + offset).
             outcome = {"quote": quote, "passage": n, "outcome": "checked", "chunk": chunk["id"],
                        "start": span[0], "end": span[1],
@@ -407,39 +408,49 @@ def check(record):
             source_text = as_in_source(quote, chunk["text"][slice(*span)])
             if source_text != quote:
                 outcome["source_text"] = source_text
-        counts[outcome["outcome"]] += 1
-        saved.append(outcome)
-        parts.append({**outcome, "credit": None if problem else credit(chunk, units)})
+        self.counts[outcome["outcome"]] += 1
+        self.quotes.append(outcome)
+        self.parts.append({**outcome, "credit": None if problem else credit(chunk, self.units)})
 
-    def add_wording(text, supported, why, label="model's wording, not from a source", lead=""):
+    def add_wording(self, text, supported, why, label="model's wording, not from a source", lead=""):
         """The model's own words: unchecked beside a checked quote, flagged without one. lead
         goes before them in a structured answer, to say what they are."""
         outcome = "unchecked" if supported else "flagged"
-        counts[outcome] += 1
-        parts.append({"wording": text, "outcome": outcome, "why": label if supported else why, "lead": lead})
+        self.counts[outcome] += 1
+        self.parts.append({"wording": text, "outcome": outcome, "why": label if supported else why, "lead": lead})
 
-    def add_sides(sides, conflict):
+    def add_sides(self, sides, conflict, version):
         """A disagreement: that there is one, then each side's position and its quotes."""
-        found = [[(quote, n, find(quote, n, ids, chunks)) for quote, n in quotes] for _, quotes in sides]
+        found = [[(quote, n, self.find(quote, n)) for quote, n in quotes] for _, quotes in sides]
         pages = [{chunk["unit_id"] for *_, (chunk, _, problem) in side if problem is None} for side in found]
         why = why_unbacked([position for position, _ in sides], pages)
         if not why and version in CONFLICT and not conflict:
             why = "it does not say what the sides conflict on"
-        only, names = name_sides(pages, units, load_sources())
+        only, names = name_sides(pages, self.units, load_sources())
         who, lead = f"Pages of {only}" if only and not why else "The sources", f"Flagged ({why}): " if why else ""
         if conflict:
-            add_wording(conflict, not why, why, "what the sides conflict on, model's wording",
-                        f"{lead}{who} disagree, model's wording: ")
+            self.add_wording(conflict, not why, why, "what the sides conflict on, model's wording",
+                             f"{lead}{who} disagree, model's wording: ")
         else:
-            add_wording(f"{who} disagree.", not why, why, "the model's judgement, not from a source", lead)
+            self.add_wording(f"{who} disagree.", not why, why, "the model's judgement, not from a source", lead)
         for (position, _), side, name in zip(sides, found, names):
             if position:
                 unquoted = "a position with no checked quote"
-                add_wording(position, bool(name), unquoted, f"position of {name}, model's wording",
-                            f"{name}, model's wording: " if name else f"Flagged ({unquoted}): ")
+                self.add_wording(position, bool(name), unquoted, f"position of {name}, model's wording",
+                                 f"{name}, model's wording: " if name else f"Flagged ({unquoted}): ")
             for quote, n, result in side:
-                add_quote(quote, n, result)
+                self.add_quote(quote, n, result)
 
+
+def check(record):
+    """Work out whether every part of an answer is checked, unchecked or flagged, and add the
+    counts, the quotes and quote coverage to its record. Prints nothing: returns what report()
+    needs to show it."""
+    raw = CHUNKS.read_bytes()
+    chunks = {c["id"]: c for c in map(json.loads, raw.decode("utf-8").splitlines())}
+    units = {u["id"]: u for u in map(json.loads, UNITS.read_text(encoding="utf-8").splitlines())}
+    answer, version = record["answer"], record.get("prompt_version")
+    outcomes = Outcomes(record["chunks"], chunks, units)
     structured = version in STRUCTURED
     parsed = parse_reply(answer, version) if structured else None
     no_claims = says_not_in_sources(answer, version)
@@ -447,47 +458,47 @@ def check(record):
     if no_claims:
         rendered = NOT_IN_SOURCES if structured else None
     elif structured and parsed is None:
-        add_wording(f"the reply is not the JSON prompt {version} asks for", False, "")
+        outcomes.add_wording(f"the reply is not the JSON prompt {version} asks for", False, "")
         coverage, rendered = 0.0, answer
     elif structured:
         # Verify each quote, then render the answer from what checked.
         quotes, summary, disagreement, sides, conflict = parsed
         for quote, n in quotes:
-            add_quote(quote, n, find(quote, n, ids, chunks))
+            outcomes.add_quote(quote, n, outcomes.find(quote, n))
         if sides:
-            add_sides(sides, conflict)
-        supported = counts["checked"] > 0
+            outcomes.add_sides(sides, conflict, version)
+        supported = outcomes.counts["checked"] > 0
         if summary:
-            add_wording(summary, supported, "a summary with no checked quote", "summary, model's wording",
-                        "Summary, model's wording: ")
+            outcomes.add_wording(summary, supported, "a summary with no checked quote", "summary, model's wording",
+                                 "Summary, model's wording: ")
         if disagreement and version in SIDED:
             why = "a disagreement without its sides"
-            add_wording(disagreement, False, why, lead=f"Flagged ({why}): ")
+            outcomes.add_wording(disagreement, False, why, lead=f"Flagged ({why}): ")
         elif disagreement:
-            add_wording(disagreement, supported, "a disagreement with no checked quote",
-                        "disagreement, model's wording", "Disagreement, model's wording: ")
-        rendered = render(parts)
+            outcomes.add_wording(disagreement, supported, "a disagreement with no checked quote",
+                                 "disagreement, model's wording", "Disagreement, model's wording: ")
+        rendered = render(outcomes.parts)
         # Coverage of the rendered answer's content: its quotes and the model's lines,
         # not the credits and the note on adapted text the renderer adds.
-        total = len(words(" ".join(map(shown, parts))))
-        coverage = round(covered / total, 3) if total else None
+        total = len(words(" ".join(map(shown, outcomes.parts))))
+        coverage = round(outcomes.covered / total, 3) if total else None
     else:
         for quotes, wording in sentences(answer):
-            found = [find(quote, n, ids, chunks) for quote, n in quotes]
+            found = [outcomes.find(quote, n) for quote, n in quotes]
             if wording:
                 why = "the sentence quotes nothing" if not quotes else "its quote does not check"
-                add_wording(wording, any(problem is None for *_, problem in found), why)
+                outcomes.add_wording(wording, any(problem is None for *_, problem in found), why)
             for (quote, n), result in zip(quotes, found):
-                add_quote(quote, n, result)
+                outcomes.add_quote(quote, n, result)
         total = len(words(answer))
-        coverage = round(covered / total, 3) if total else None
+        coverage = round(outcomes.covered / total, 3) if total else None
 
-    record["claims"], record["quote_coverage"], record["quotes"] = counts, coverage, saved
+    record["claims"], record["quote_coverage"], record["quotes"] = outcomes.counts, coverage, outcomes.quotes
     if rendered is not None:
         record["rendered"] = rendered
     stale = record.get("chunks_sha256") and record["chunks_sha256"] != hashlib.sha256(raw).hexdigest()
-    return {"parts": parts, "no_claims": no_claims, "stale": bool(stale), "covered": covered, "total": total,
-            "from_json": parsed is not None and not no_claims}
+    return {"parts": outcomes.parts, "no_claims": no_claims, "stale": bool(stale),
+            "covered": outcomes.covered, "total": total, "from_json": parsed is not None and not no_claims}
 
 
 def report(record, found):
